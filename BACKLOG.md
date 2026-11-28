@@ -43,3 +43,28 @@ The MSOCKET_STATE_ACCEPTING doesn't serve any purpose except for debugging. It s
 ## 7. Binding TCP address
 
 Currently, TCP server listens on all interfaces. Add support for selecting what interfaces to bind to.
+
+## 8. Reset inactivity timer on receive and fix `inactivity_ms` data race
+
+In [msocket_common.c](source/msocket_common.c), `msocket_timeout_reset()` is currently called on `msocket_send()` and `msocket_send_to()`, but never when data is received in `io_read_stream()` or `io_read_dgram()`. As a result, receiving data from a peer does not reset `inactivity_ms`, making `stream_inactivity` unusable for RX or partial-frame timeout tracking.
+
+- Reset `inactivity_ms` on successful stream/datagram receives in addition to sends.
+- In `msocket_common_on_timeout()`, snapshot `self->inactivity_ms` into a local variable while holding `self->os->mutex` before unlocking and invoking `stream_inactivity()`, preventing a data race with concurrent `msocket_send()` resets.
+
+## 9. Failed TLS handshake suppresses `stream_disconnected`
+
+In `io_task()` in [msocket_common.c](source/msocket_common.c), when `msocket_tls_handshake()` returns an error, `self->state` is set to `MSOCKET_STATE_CLOSING` immediately before calling `msocket_common_on_disconnected(self)`. Because `msocket_common_on_disconnected()` skips the callback whenever `self->state == MSOCKET_STATE_CLOSING`, `stream_disconnected` is never invoked on failed TLS or mTLS handshakes, leaving upper-layer connection objects leaked until external cleanup.
+
+- Let `msocket_common_on_disconnected()` perform the `MSOCKET_STATE_CLOSING` transition so `stream_disconnected` fires consistently on TLS handshake failure (aligned with Item 1).
+
+## 10. Optional OS-level TCP keepalive
+
+Accepted and connected TCP sockets do not currently enable `SO_KEEPALIVE`. When a remote peer crashes or loses network connectivity without sending FIN/RST, the TCP connection can stay half-open indefinitely.
+
+- Add an optional TCP keepalive configuration API enabling `SO_KEEPALIVE` with configurable idle, interval, and probe count settings (Linux: `TCP_KEEPIDLE`, `TCP_KEEPINTVL`, `TCP_KEEPCNT`; Windows: `WSAIoctl(..., SIO_KEEPALIVE_VALS, ...)`).
+
+## 11. Replace `select()` with `poll()` / `WSAPoll()`
+
+Both `msocket_accept()` and `io_task()` in [msocket_common.c](source/msocket_common.c) use `select()` with `fd_set`. On POSIX systems, `fd_set` is capped at `FD_SETSIZE` (`1024` on Linux), and passing any socket descriptor `>= FD_SETSIZE` to `FD_SET()` causes undefined behavior / stack corruption.
+
+- Replace `select()` with `poll()` on POSIX (and `WSAPoll()` on Windows) so servers can safely scale beyond 1024 open file descriptors.
