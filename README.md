@@ -58,27 +58,25 @@ cd msocket
 
 ## Building with CMake
 
-### Using CMake Presets (Clang 18 + Ninja)
+### Using CMake Presets (Clang + Ninja)
+
+The presets use `cmake/clang-toolchain.cmake` to auto-detect Clang (`clang-22`/`clang++-22`, `clang-21`/`clang++-21`, or `clang`/`clang++`) and the matching `clang-tidy` version. Pass `-DMSOCKET_CLANG_VERSION=21` (or `22`) to pin a specific major version.
 
 ```bash
 # Run unit tests
-cmake --preset clang-test
-cmake --build --preset clang-test
-ctest --preset clang-test
+cmake --preset clang-test && cmake --build --preset clang-test && ctest --preset clang-test
+
+# Pin a specific Clang version (for example: Clang 21)
+cmake --preset clang-test -DMSOCKET_CLANG_VERSION=21
 
 # Address and Undefined Behavior Sanitizers (ASan + UBSan)
-cmake --preset clang-asan
-cmake --build --preset clang-asan
-ctest --preset clang-asan
+cmake --preset clang-asan && cmake --build --preset clang-asan && ctest --preset clang-asan
 
 # ThreadSanitizer (TSan)
-cmake --preset clang-tsan
-cmake --build --preset clang-tsan
-ctest --preset clang-tsan -V
+cmake --preset clang-tsan && cmake --build --preset clang-tsan && ctest --preset clang-tsan -V
 
 # Static Analysis
-cmake --preset clang-tidy
-cmake --build --preset clang-tidy
+cmake --preset clang-tidy && cmake --build --preset clang-tidy
 ```
 
 ## Examples
@@ -142,6 +140,8 @@ cmake --build build
 | `BUILD_EXAMPLES` | `-DBUILD_EXAMPLES=ON` | `OFF` | Enables building example executables (`echo_server`, `echo_client`) |
 | `MSOCKET_ENABLE_TLS` | `-DMSOCKET_ENABLE_TLS=ON` | `ON` | Enables TLS support via Mbed TLS (auto-disabled if Mbed TLS is not found) |
 | `MSOCKET_SANITIZERS` | `-DMSOCKET_SANITIZERS="address,undefined"` | `""` | Enables compiler sanitizers (GCC / Clang) |
+| `MSOCKET_CLANG_VERSION` | `-DMSOCKET_CLANG_VERSION=21` | `""` | Pin Clang/clang-tidy major version (toolchain) |
+| `MSOCKET_ENABLE_CLANG_TIDY` | `-DMSOCKET_ENABLE_CLANG_TIDY=ON` | `OFF` | Enables clang-tidy static analysis |
 | `ENABLE_MSVC_ANALYZE` | `-DENABLE_MSVC_ANALYZE=ON` | `OFF` | Enables MSVC static code analysis (`/analyze`) |
 | `ADT_DIR` | `-DADT_DIR="/path/to/adt"` | `../adt` | Path to `adt` repository |
 | `MBEDTLS_DIR` | `-DMBEDTLS_DIR="/path/to/mbedtls"` | `../mbedtls` | Path to `mbedtls` repository (when building standalone) |
