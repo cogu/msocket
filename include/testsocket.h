@@ -1,37 +1,39 @@
 /*****************************************************************************
-* \file:    testsocket.h
-* \author:  Conny Gustafsson
-* \date:    2017-08-29
-* \brief:   A drop-in mock socket implementation for unit testing purposes
-*
-* Copyright (c) 2017-2026 Conny Gustafsson
-* SPDX-License-Identifier: MIT
-* See LICENSE in project root for full license terms.
-******************************************************************************/
+ * \file:    testsocket.h
+ * \author:  Conny Gustafsson
+ * \date:    2017-08-29
+ * \brief:   A drop-in mock socket implementation for unit testing purposes
+ *
+ * Copyright (c) 2017-2026 Conny Gustafsson
+ * SPDX-License-Identifier: MIT
+ * See LICENSE in project root for full license terms.
+ ******************************************************************************/
 
 #ifndef TEST_SOCKET_H
 #define TEST_SOCKET_H
 
 #ifdef __cplusplus
-extern "C" {
+extern "C"
+{
 #endif
 
 //////////////////////////////////////////////////////////////////////////////
 // INCLUDES
 //////////////////////////////////////////////////////////////////////////////
-#include "msocket.h"
 #include "adt_bytearray.h"
+#include "msocket.h"
 
 //////////////////////////////////////////////////////////////////////////////
 // PUBLIC CONSTANTS AND DATA TYPES
 //////////////////////////////////////////////////////////////////////////////
-typedef struct testsocket_tag {
-   adt_bytearray_t pending_client;
-   adt_bytearray_t pending_server;
-   msocket_handler_t server_handler_table;
-   msocket_handler_t client_handler_table;
-   void *server_handler_arg;
-   void *client_handler_arg;
+typedef struct testsocket_tag
+{
+  adt_bytearray_t pending_client;
+  adt_bytearray_t pending_server;
+  msocket_handler_t server_handler_table;
+  msocket_handler_t client_handler_table;
+  void *server_handler_arg;
+  void *client_handler_arg;
 } testsocket_t;
 
 //////////////////////////////////////////////////////////////////////////////

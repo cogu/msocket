@@ -1,67 +1,68 @@
 /*****************************************************************************
-* \file:    msocket.h
-* \author:  Conny Gustafsson
-* \date:    2014-10-01
-* \brief:   Event-driven socket library for Linux and Windows
-*
-* Copyright (c) 2014-2026 Conny Gustafsson
-* SPDX-License-Identifier: MIT
-* See LICENSE in project root for full license terms.
-******************************************************************************/
+ * \file:    msocket.h
+ * \author:  Conny Gustafsson
+ * \date:    2014-10-01
+ * \brief:   Event-driven socket library for Linux and Windows
+ *
+ * Copyright (c) 2014-2026 Conny Gustafsson
+ * SPDX-License-Identifier: MIT
+ * See LICENSE in project root for full license terms.
+ ******************************************************************************/
 
 #ifndef MSOCKET_H
 #define MSOCKET_H
 
 #ifdef __cplusplus
-extern "C" {
+extern "C"
+{
 #endif
 
 //////////////////////////////////////////////////////////////////////////////
 // INCLUDES
 //////////////////////////////////////////////////////////////////////////////
-#include <stdint.h>
-#include <stdbool.h>
-#include "adt_streambuffer.h"
 #include "adt_str.h"
+#include "adt_streambuffer.h"
 #include "msocket_error.h"
+#include <stdbool.h>
+#include <stdint.h>
 
 //////////////////////////////////////////////////////////////////////////////
 // PUBLIC CONSTANTS AND DATA TYPES
 //////////////////////////////////////////////////////////////////////////////
 
-#define MSOCKET_ENDPOINT_UNKNOWN    0
-#define MSOCKET_ENDPOINT_IPV4       1
-#define MSOCKET_ENDPOINT_IPV6       2
-#define MSOCKET_ENDPOINT_FILE       3
-#define MSOCKET_ENDPOINT_NAME       4
-#define MSOCKET_ENDPOINT_ERROR      5
+#define MSOCKET_ENDPOINT_UNKNOWN 0
+#define MSOCKET_ENDPOINT_IPV4 1
+#define MSOCKET_ENDPOINT_IPV6 2
+#define MSOCKET_ENDPOINT_FILE 3
+#define MSOCKET_ENDPOINT_NAME 4
+#define MSOCKET_ENDPOINT_ERROR 5
 
 typedef int8_t msocket_endpoint_type_t;
 
 
-#define MSOCKET_STATE_NONE          0u
-#define MSOCKET_STATE_LISTENING     1u
-#define MSOCKET_STATE_ACCEPTING     2u
-#define MSOCKET_STATE_PENDING       3u
-#define MSOCKET_STATE_ESTABLISHED   4u
-#define MSOCKET_STATE_CLOSING       5u
-#define MSOCKET_STATE_CLOSED        6u
+#define MSOCKET_STATE_NONE 0u
+#define MSOCKET_STATE_LISTENING 1u
+#define MSOCKET_STATE_ACCEPTING 2u
+#define MSOCKET_STATE_PENDING 3u
+#define MSOCKET_STATE_ESTABLISHED 4u
+#define MSOCKET_STATE_CLOSING 5u
+#define MSOCKET_STATE_CLOSED 6u
 
 typedef uint8_t msocket_state_t;
 
-#define MSOCKET_MODE_NONE           0u
-#define MSOCKET_MODE_DGRAM          1u
-#define MSOCKET_MODE_STREAM         2u
+#define MSOCKET_MODE_NONE 0u
+#define MSOCKET_MODE_DGRAM 1u
+#define MSOCKET_MODE_STREAM 2u
 
-#define MSOCKET_ADDR_INET           0u
-#define MSOCKET_ADDR_UNIX           1u
-#define MSOCKET_ADDR_INET6          3u
-#define MSOCKET_ADDR_VSOCK          4u
+#define MSOCKET_ADDR_INET 0u
+#define MSOCKET_ADDR_UNIX 1u
+#define MSOCKET_ADDR_INET6 3u
+#define MSOCKET_ADDR_VSOCK 4u
 
-#define MSOCKET_VMADDR_CID_ANY        0xFFFFFFFFU
+#define MSOCKET_VMADDR_CID_ANY 0xFFFFFFFFU
 #define MSOCKET_VMADDR_CID_HYPERVISOR 0U
-#define MSOCKET_VMADDR_CID_LOCAL      1U
-#define MSOCKET_VMADDR_CID_HOST       2U
+#define MSOCKET_VMADDR_CID_LOCAL 1U
+#define MSOCKET_VMADDR_CID_HOST 2U
 
 #define MSOCKET_ADDRSTRLEN 46u
 
@@ -74,72 +75,76 @@ struct msocket_tls_config_tag;
 /**
  * Event handler callback table for stream and datagram socket events.
  */
-typedef struct msocket_handler_tag {
+typedef struct msocket_handler_tag
+{
    /**
-    * Callback invoked when a new incoming stream connection is accepted by a server.
-    *
-    * @param arg User context pointer registered via msocket_server_set_handler.
-    * @param srv Pointer to the listening msocket_server_t instance.
-    * @param socket Pointer to the newly accepted child socket (msocket_t*).
-    */
-   void (*stream_accept)(void *arg, struct msocket_server_tag *srv, void *socket);
+   * Callback invoked when a new incoming stream connection is accepted by a server.
+   *
+   * @param arg User context pointer registered via msocket_server_set_handler.
+   * @param srv Pointer to the listening msocket_server_t instance.
+   * @param socket Pointer to the newly accepted child socket (msocket_t*).
+   */
+  void (*stream_accept)(void *arg, struct msocket_server_tag *srv, void *socket);
 
    /**
-    * Callback invoked when an outgoing stream connection has been established.
-    *
-    * @param arg User context pointer registered via msocket_set_handler.
-    * @param socket Pointer to the connected msocket_t instance.
-    * @param addr Remote peer IP address or socket path string.
-    * @param port Remote peer TCP port (0 for UNIX sockets).
-    */
-   void (*stream_connected)(void *arg, void *socket, const char *addr, uint16_t port);
+   * Callback invoked when an outgoing stream connection has been established.
+   *
+   * @param arg User context pointer registered via msocket_set_handler.
+   * @param socket Pointer to the connected msocket_t instance.
+   * @param addr Remote peer IP address or socket path string.
+   * @param port Remote peer TCP port (0 for UNIX sockets).
+   */
+  void (*stream_connected)(void *arg, void *socket, const char *addr, uint16_t port);
 
    /**
-    * Callback invoked when a stream connection is closed or disconnected.
-    *
-    * @param arg User context pointer registered via msocket_set_handler.
-    * @param socket Pointer to the disconnected msocket_t instance.
-    */
-   void (*stream_disconnected)(void *arg, void *socket);
+   * Callback invoked when a stream connection is closed or disconnected.
+   *
+   * @param arg User context pointer registered via msocket_set_handler.
+   * @param socket Pointer to the disconnected msocket_t instance.
+   */
+  void (*stream_disconnected)(void *arg, void *socket);
 
    /**
-    * Callback invoked when stream data arrives in the receive buffer.
-    *
-    * @param arg User context pointer registered via msocket_set_handler.
-    * @param socket Pointer to the msocket_t instance receiving data.
-    * @param data Pointer to raw received byte buffer.
-    * @param num_bytes Total number of bytes available in the buffer.
-    * @param consumed_bytes Output parameter: number of bytes parsed and consumed by the handler.
-    * @param msg_size_hint Output parameter: optional hint for expected total message length.
-    * @return MSOCKET_NO_ERROR on success, or error code on protocol/parsing failure.
-    */
-   msocket_error_t (*stream_data)(void *arg, void *socket, const uint8_t *data, const uint32_t num_bytes, uint32_t *consumed_bytes, uint32_t *msg_size_hint);
+   * Callback invoked when stream data arrives in the receive buffer.
+   *
+   * @param arg User context pointer registered via msocket_set_handler.
+   * @param socket Pointer to the msocket_t instance receiving data.
+   * @param data Pointer to raw received byte buffer.
+   * @param num_bytes Total number of bytes available in the buffer.
+   * @param consumed_bytes Output parameter: number of bytes parsed and consumed by the handler.
+   * @param msg_size_hint Output parameter: optional hint for expected total message length.
+   * @return MSOCKET_NO_ERROR on success, or error code on protocol/parsing failure.
+   */
+  msocket_error_t (*stream_data)(void *arg, void *socket, const uint8_t *data, const uint32_t num_bytes,
+    uint32_t *consumed_bytes, uint32_t *msg_size_hint);
 
    /**
-    * Callback periodically invoked during periods of socket inactivity.
-    *
-    * @param arg User context pointer registered via msocket_set_handler.
-    * @param socket Pointer to the idle msocket_t instance.
-    * @param elapsed_ms Milliseconds elapsed since last activity.
-    */
-   void (*stream_inactivity)(void *arg, void *socket, const uint32_t elapsed_ms);
+   * Callback periodically invoked during periods of socket inactivity.
+   *
+   * @param arg User context pointer registered via msocket_set_handler.
+   * @param socket Pointer to the idle msocket_t instance.
+   * @param elapsed_ms Milliseconds elapsed since last activity.
+   */
+  void (*stream_inactivity)(void *arg, void *socket, const uint32_t elapsed_ms);
 
    /**
-    * Callback invoked when a datagram (UDP packet) is received.
-    *
-    * @param arg User context pointer registered via msocket_set_handler.
-    * @param socket Pointer to the receiving msocket_t instance.
-    * @param addr Sender IP address string.
-    * @param port Sender UDP port.
-    * @param data Pointer to received datagram payload.
-    * @param num_bytes Length of received payload in bytes.
-    */
-   void (*datagram_msg)(void *arg, void *socket, const char *addr, uint16_t port, const uint8_t *data, const uint32_t num_bytes);
+   * Callback invoked when a datagram (UDP packet) is received.
+   *
+   * @param arg User context pointer registered via msocket_set_handler.
+   * @param socket Pointer to the receiving msocket_t instance.
+   * @param addr Sender IP address string.
+   * @param port Sender UDP port.
+   * @param data Pointer to received datagram payload.
+   * @param num_bytes Length of received payload in bytes.
+   */
+  void (*datagram_msg)(
+    void *arg, void *socket, const char *addr, uint16_t port, const uint8_t *data, const uint32_t num_bytes);
 } msocket_handler_t;
 
-typedef struct msocket_addr_info_tag {
-   uint16_t port;
-   char addr[MSOCKET_ADDRSTRLEN];
+typedef struct msocket_addr_info_tag
+{
+  uint16_t port;
+  char addr[MSOCKET_ADDRSTRLEN];
 } msocket_addr_info_t;
 
 typedef msocket_addr_info_t msocketAddrInfo_t;
@@ -147,26 +152,28 @@ typedef msocket_addr_info_t msocketAddrInfo_t;
 /**
  * OS peer credentials retrieved for a connected UNIX domain socket.
  */
-typedef struct msocket_credentials_tag {
-   int pid; /**< Remote peer process ID (PID). */
-   int uid; /**< Remote peer user ID (UID). */
-   int gid; /**< Remote peer primary group ID (GID). */
+typedef struct msocket_credentials_tag
+{
+  int pid; /**< Remote peer process ID (PID). */
+  int uid; /**< Remote peer user ID (UID). */
+  int gid; /**< Remote peer primary group ID (GID). */
 } msocket_credentials_t;
 
-typedef struct msocket_tag {
-   msocket_addr_info_t stream_info;
-   msocket_addr_info_t udp_info;
-   adt_streambuffer_t stream_rx_buf;
-   msocket_handler_t *handler_table;
-   void *handler_arg;
-   msocket_state_t state;
-   uint8_t socket_mode;
-   uint8_t address_family;
-   uint32_t inactivity_ms;
-   uint32_t inactivity_call_ms;
-   struct msocket_server_tag *server;
-   struct msocket_os_tag *os;
-   struct msocket_tls_tag *tls;
+typedef struct msocket_tag
+{
+  msocket_addr_info_t stream_info;
+  msocket_addr_info_t udp_info;
+  adt_streambuffer_t stream_rx_buf;
+  msocket_handler_t *handler_table;
+  void *handler_arg;
+  msocket_state_t state;
+  uint8_t socket_mode;
+  uint8_t address_family;
+  uint32_t inactivity_ms;
+  uint32_t inactivity_call_ms;
+  struct msocket_server_tag *server;
+  struct msocket_os_tag *os;
+  struct msocket_tls_tag *tls;
 } msocket_t;
 
 //////////////////////////////////////////////////////////////////////////////
@@ -177,7 +184,8 @@ typedef struct msocket_tag {
  * Initializes an existing msocket instance.
  *
  * @param self Pointer to msocket_t instance.
- * @param address_family Address family (MSOCKET_ADDR_INET, MSOCKET_ADDR_INET6, MSOCKET_ADDR_UNIX, or MSOCKET_ADDR_VSOCK).
+ * @param address_family Address family (MSOCKET_ADDR_INET, MSOCKET_ADDR_INET6, MSOCKET_ADDR_UNIX, or
+ * MSOCKET_ADDR_VSOCK).
  * @return MSOCKET_NO_ERROR on success, or error code on failure.
  */
 msocket_error_t msocket_create(msocket_t *self, uint8_t address_family);
@@ -192,7 +200,8 @@ void msocket_destroy(msocket_t *self);
 /**
  * Dynamically allocates and initializes a new msocket instance.
  *
- * @param address_family Address family (MSOCKET_ADDR_INET, MSOCKET_ADDR_INET6, MSOCKET_ADDR_UNIX, or MSOCKET_ADDR_VSOCK).
+ * @param address_family Address family (MSOCKET_ADDR_INET, MSOCKET_ADDR_INET6, MSOCKET_ADDR_UNIX, or
+ * MSOCKET_ADDR_VSOCK).
  * @return Pointer to newly allocated msocket_t, or NULL on failure.
  */
 msocket_t *msocket_new(uint8_t address_family);
@@ -363,7 +372,8 @@ msocket_error_t msocket_vsock_connect(msocket_t *self, uint32_t cid, uint32_t po
  * @param msg_len Length of payload in bytes.
  * @return MSOCKET_NO_ERROR on success, or error code on failure.
  */
-msocket_error_t msocket_send_to(msocket_t *self, const char *addr, uint16_t port, const void *msg_data, uint32_t msg_len);
+msocket_error_t msocket_send_to(
+  msocket_t *self, const char *addr, uint16_t port, const void *msg_data, uint32_t msg_len);
 
 /**
  * Sends stream data over an established TCP or UNIX domain socket connection.
@@ -406,16 +416,16 @@ msocket_endpoint_type_t msocket_parse_endpoint(const char *text, adt_str_t **add
 /* Backwards compatibility */
 #define msocket_sethandler(s, t, a) msocket_set_handler(s, t, a)
 #define msocket_sendto(s, a, p, d, l) msocket_send_to(s, a, p, d, l)
-#define MSOCKET_MODE_UDP            MSOCKET_MODE_DGRAM
-#define MSOCKET_MODE_TCP            MSOCKET_MODE_STREAM
-#define tcp_accept                  stream_accept
-#define tcp_connected               stream_connected
-#define tcp_disconnected            stream_disconnected
-#define tcp_data                    stream_data
-#define tcp_inactivity              stream_inactivity
-#define udp_msg                     datagram_msg
-#define tcp_rx_buf                  stream_rx_buf
-#define tcp_info                    stream_info
+#define MSOCKET_MODE_UDP MSOCKET_MODE_DGRAM
+#define MSOCKET_MODE_TCP MSOCKET_MODE_STREAM
+#define tcp_accept stream_accept
+#define tcp_connected stream_connected
+#define tcp_disconnected stream_disconnected
+#define tcp_data stream_data
+#define tcp_inactivity stream_inactivity
+#define udp_msg datagram_msg
+#define tcp_rx_buf stream_rx_buf
+#define tcp_info stream_info
 
 /**
  * Attaches a TLS context to an msocket instance.
@@ -446,7 +456,8 @@ struct msocket_tls_tag *msocket_get_tls(const msocket_t *self);
  * @return MSOCKET_NO_ERROR on success, MSOCKET_NOT_IMPLEMENTED_ERROR if built without MSOCKET_ENABLE_TLS,
  *         or error code on failure.
  */
-msocket_error_t msocket_connect_tls(msocket_t *self, const char *addr, uint16_t port, const struct msocket_tls_config_tag *tls_config);
+msocket_error_t msocket_connect_tls(
+  msocket_t *self, const char *addr, uint16_t port, const struct msocket_tls_config_tag *tls_config);
 
 #ifdef __cplusplus
 }

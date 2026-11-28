@@ -1,26 +1,27 @@
 /*****************************************************************************
-* \file      msocket_server.h
-* \author    Conny Gustafsson
-* \date      2014-12-18
-* \brief     msocket server connection and cleanup manager
-*
-* Copyright (c) 2014-2026 Conny Gustafsson
-* SPDX-License-Identifier: MIT
-* See LICENSE in project root for full license terms.
-******************************************************************************/
+ * \file      msocket_server.h
+ * \author    Conny Gustafsson
+ * \date      2014-12-18
+ * \brief     msocket server connection and cleanup manager
+ *
+ * Copyright (c) 2014-2026 Conny Gustafsson
+ * SPDX-License-Identifier: MIT
+ * See LICENSE in project root for full license terms.
+ ******************************************************************************/
 
 #ifndef MSOCKET_SERVER_H
 #define MSOCKET_SERVER_H
 
 #ifdef __cplusplus
-extern "C" {
+extern "C"
+{
 #endif
 
 //////////////////////////////////////////////////////////////////////////////
 // INCLUDES
 //////////////////////////////////////////////////////////////////////////////
-#include "msocket.h"
 #include "adt_ary.h"
+#include "msocket.h"
 
 //////////////////////////////////////////////////////////////////////////////
 // PUBLIC CONSTANTS AND DATA TYPES
@@ -29,23 +30,24 @@ struct msocket_server_os_tag;
 struct msocket_tls_server_tag;
 struct msocket_tls_config_tag;
 
-typedef struct msocket_server_tag {
-   msocket_t *accept_socket;
-   uint16_t tcp_port;
-   uint16_t udp_port;
-   char *udp_addr;
-   char *socket_path;
-   int unix_fd;
-   uint32_t vsock_cid;
-   uint32_t vsock_port;
-   adt_ary_t cleanup_items;
-   uint8_t cleanup_stop;
-   uint8_t address_family;
-   void *handler_arg;
-   msocket_handler_t handler_table;
-   void (*destructor)(void *arg);
-   struct msocket_server_os_tag *os;
-   struct msocket_tls_server_tag *tls_server;
+typedef struct msocket_server_tag
+{
+  msocket_t *accept_socket;
+  uint16_t tcp_port;
+  uint16_t udp_port;
+  char *udp_addr;
+  char *socket_path;
+  int unix_fd;
+  uint32_t vsock_cid;
+  uint32_t vsock_port;
+  adt_ary_t cleanup_items;
+  uint8_t cleanup_stop;
+  uint8_t address_family;
+  void *handler_arg;
+  msocket_handler_t handler_table;
+  void (*destructor)(void *arg);
+  struct msocket_server_os_tag *os;
+  struct msocket_tls_server_tag *tls_server;
 } msocket_server_t;
 
 //////////////////////////////////////////////////////////////////////////////
@@ -64,7 +66,8 @@ typedef struct msocket_server_tag {
  *   and invoke msocket_server_cleanup_connection(self, wrapper) from the stream_disconnected callback.
  *
  * @param self Pointer to msocket_server_t instance.
- * @param address_family Address family (MSOCKET_ADDR_INET, MSOCKET_ADDR_INET6, MSOCKET_ADDR_UNIX, or MSOCKET_ADDR_VSOCK).
+ * @param address_family Address family (MSOCKET_ADDR_INET, MSOCKET_ADDR_INET6, MSOCKET_ADDR_UNIX, or
+ * MSOCKET_ADDR_VSOCK).
  * @param destructor Destructor function for cleanup items, or NULL to use default msocket_vdelete.
  */
 void msocket_server_create(msocket_server_t *self, uint8_t address_family, void (*destructor)(void *));
@@ -82,7 +85,8 @@ void msocket_server_destroy(msocket_server_t *self);
  * Supports default auto-reap mode (destructor == NULL or msocket_vdelete) or custom
  * wrapper mode (custom destructor function).
  *
- * @param address_family Address family (MSOCKET_ADDR_INET, MSOCKET_ADDR_INET6, MSOCKET_ADDR_UNIX, or MSOCKET_ADDR_VSOCK).
+ * @param address_family Address family (MSOCKET_ADDR_INET, MSOCKET_ADDR_INET6, MSOCKET_ADDR_UNIX, or
+ * MSOCKET_ADDR_VSOCK).
  * @param destructor Destructor function for cleanup items, or NULL to use default msocket_vdelete.
  * @return Pointer to newly allocated msocket_server_t, or NULL on failure.
  */
@@ -152,7 +156,8 @@ void msocket_server_vsock_start(msocket_server_t *self, uint32_t cid, uint32_t p
  * @param tls_config Pointer to TLS configuration.
  * @return MSOCKET_NO_ERROR on success, or error code on failure.
  */
-msocket_error_t msocket_server_start_tls(msocket_server_t *self, uint16_t tcp_port, const struct msocket_tls_config_tag *tls_config);
+msocket_error_t msocket_server_start_tls(
+  msocket_server_t *self, uint16_t tcp_port, const struct msocket_tls_config_tag *tls_config);
 
 /**
  * Disables the automatic background connection cleanup thread.

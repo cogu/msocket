@@ -1,19 +1,20 @@
 /*****************************************************************************
-* \file      testsocket_spy.h
-* \author    Conny Gustafsson
-* \date      2018-08-09
-* \brief     Test socket spy / call tracker
-*
-* Copyright (c) 2018-2026 Conny Gustafsson
-* SPDX-License-Identifier: MIT
-* See LICENSE in project root for full license terms.
-******************************************************************************/
+ * \file      testsocket_spy.h
+ * \author    Conny Gustafsson
+ * \date      2018-08-09
+ * \brief     Test socket spy / call tracker
+ *
+ * Copyright (c) 2018-2026 Conny Gustafsson
+ * SPDX-License-Identifier: MIT
+ * See LICENSE in project root for full license terms.
+ ******************************************************************************/
 
 #ifndef TEST_SOCKET_SPY_H
 #define TEST_SOCKET_SPY_H
 
 #ifdef __cplusplus
-extern "C" {
+extern "C"
+{
 #endif
 
 //////////////////////////////////////////////////////////////////////////////

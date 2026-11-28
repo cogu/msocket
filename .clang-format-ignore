@@ -1,0 +1,4 @@
+# Build directories
+build/**
+build-*/**
+docs/_build/**

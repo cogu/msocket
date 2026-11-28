@@ -1,27 +1,28 @@
 /*****************************************************************************
-* \file      msocket_tls.h
-* \author    Conny Gustafsson
-* \date      2026-09-27
-* \brief     msocket TLS configuration and transport interface
-*
-* Copyright (c) 2026 Conny Gustafsson
-* SPDX-License-Identifier: MIT
-* See LICENSE in project root for full license terms.
-******************************************************************************/
+ * \file      msocket_tls.h
+ * \author    Conny Gustafsson
+ * \date      2026-09-27
+ * \brief     msocket TLS configuration and transport interface
+ *
+ * Copyright (c) 2026 Conny Gustafsson
+ * SPDX-License-Identifier: MIT
+ * See LICENSE in project root for full license terms.
+ ******************************************************************************/
 
 #ifndef MSOCKET_TLS_H
 #define MSOCKET_TLS_H
 
 #ifdef __cplusplus
-extern "C" {
+extern "C"
+{
 #endif
 
 //////////////////////////////////////////////////////////////////////////////
 // INCLUDES
 //////////////////////////////////////////////////////////////////////////////
-#include <stdint.h>
-#include <stdbool.h>
 #include "msocket_error.h"
+#include <stdbool.h>
+#include <stdint.h>
 
 //////////////////////////////////////////////////////////////////////////////
 // PUBLIC CONSTANTS AND DATA TYPES
@@ -41,13 +42,14 @@ typedef struct msocket_tls_client_tag msocket_tls_client_t;
 /**
  * TLS and mutual TLS (mTLS) configuration parameters.
  */
-struct msocket_tls_config_tag {
-   char *ca_cert_path;       /**< Path to trusted CA certificate file (PEM format). */
-   char *server_cert_path;   /**< Path to server certificate file (PEM format). */
-   char *server_key_path;    /**< Path to server private key file (PEM format). */
-   char *client_cert_path;   /**< Path to client certificate file (PEM format, for mTLS). */
-   char *client_key_path;    /**< Path to client private key file (PEM format, for mTLS). */
-   bool require_client_cert; /**< True to require and verify client certificates (mTLS). */
+struct msocket_tls_config_tag
+{
+  char *ca_cert_path;       /**< Path to trusted CA certificate file (PEM format). */
+  char *server_cert_path;   /**< Path to server certificate file (PEM format). */
+  char *server_key_path;    /**< Path to server private key file (PEM format). */
+  char *client_cert_path;   /**< Path to client certificate file (PEM format, for mTLS). */
+  char *client_key_path;    /**< Path to client private key file (PEM format, for mTLS). */
+  bool require_client_cert; /**< True to require and verify client certificates (mTLS). */
 };
 
 //////////////////////////////////////////////////////////////////////////////
@@ -99,7 +101,8 @@ msocket_error_t msocket_tls_config_set_ca_cert(msocket_tls_config_t *self, const
  * @param key_path Path to server private key file (copied internally).
  * @return MSOCKET_NO_ERROR on success, or error code on failure.
  */
-msocket_error_t msocket_tls_config_set_server_cert(msocket_tls_config_t *self, const char *cert_path, const char *key_path);
+msocket_error_t msocket_tls_config_set_server_cert(
+  msocket_tls_config_t *self, const char *cert_path, const char *key_path);
 
 /**
  * Sets the client certificate and private key file paths (PEM format, for mTLS).
@@ -109,7 +112,8 @@ msocket_error_t msocket_tls_config_set_server_cert(msocket_tls_config_t *self, c
  * @param key_path Path to client private key file (copied internally).
  * @return MSOCKET_NO_ERROR on success, or error code on failure.
  */
-msocket_error_t msocket_tls_config_set_client_cert(msocket_tls_config_t *self, const char *cert_path, const char *key_path);
+msocket_error_t msocket_tls_config_set_client_cert(
+  msocket_tls_config_t *self, const char *cert_path, const char *key_path);
 
 /**
  * Enables or disables mandatory client certificate verification (mTLS).

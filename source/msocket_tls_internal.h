@@ -1,67 +1,71 @@
 /*****************************************************************************
-* \file      msocket_tls.h
-* \author    Conny Gustafsson
-* \date      2026-09-27
-* \brief     msocket TLS internal declarations and Mbed TLS wrappers
-*
-* Copyright (c) 2026 Conny Gustafsson
-* SPDX-License-Identifier: MIT
-* See LICENSE in project root for full license terms.
-******************************************************************************/
+ * \file      msocket_tls.h
+ * \author    Conny Gustafsson
+ * \date      2026-09-27
+ * \brief     msocket TLS internal declarations and Mbed TLS wrappers
+ *
+ * Copyright (c) 2026 Conny Gustafsson
+ * SPDX-License-Identifier: MIT
+ * See LICENSE in project root for full license terms.
+ ******************************************************************************/
 
 #ifndef MSOCKET_TLS_INTERNAL_H
 #define MSOCKET_TLS_INTERNAL_H
 
 #ifdef __cplusplus
-extern "C" {
+extern "C"
+{
 #endif
 
 //////////////////////////////////////////////////////////////////////////////
 // INCLUDES
 //////////////////////////////////////////////////////////////////////////////
-#include "msocket_tls.h"
 #include "msocket_internal.h"
+#include "msocket_tls.h"
 
 #if defined(MSOCKET_ENABLE_TLS)
 
-#include "mbedtls/ssl.h"
-#include "mbedtls/entropy.h"
-#include "mbedtls/ctr_drbg.h"
-#include "mbedtls/x509_crt.h"
-#include "mbedtls/pk.h"
-#include "mbedtls/error.h"
+# include "mbedtls/ctr_drbg.h"
+# include "mbedtls/entropy.h"
+# include "mbedtls/error.h"
+# include "mbedtls/pk.h"
+# include "mbedtls/ssl.h"
+# include "mbedtls/x509_crt.h"
 
 //////////////////////////////////////////////////////////////////////////////
 // PUBLIC CONSTANTS AND DATA TYPES
 //////////////////////////////////////////////////////////////////////////////
-struct msocket_tls_server_tag {
-   mbedtls_ssl_config conf;
-   mbedtls_x509_crt srvcert;
-   mbedtls_pk_context pkey;
-   mbedtls_x509_crt cacert;
-   mbedtls_entropy_context entropy;
-   mbedtls_ctr_drbg_context ctr_drbg;
-   bool has_ca;
-   bool require_client_cert;
+struct msocket_tls_server_tag
+{
+  mbedtls_ssl_config conf;
+  mbedtls_x509_crt srvcert;
+  mbedtls_pk_context pkey;
+  mbedtls_x509_crt cacert;
+  mbedtls_entropy_context entropy;
+  mbedtls_ctr_drbg_context ctr_drbg;
+  bool has_ca;
+  bool require_client_cert;
 };
 
-struct msocket_tls_client_tag {
-   mbedtls_ssl_config conf;
-   mbedtls_x509_crt clicert;
-   mbedtls_pk_context pkey;
-   mbedtls_x509_crt cacert;
-   mbedtls_entropy_context entropy;
-   mbedtls_ctr_drbg_context ctr_drbg;
-   bool has_ca;
-   bool has_cert;
+struct msocket_tls_client_tag
+{
+  mbedtls_ssl_config conf;
+  mbedtls_x509_crt clicert;
+  mbedtls_pk_context pkey;
+  mbedtls_x509_crt cacert;
+  mbedtls_entropy_context entropy;
+  mbedtls_ctr_drbg_context ctr_drbg;
+  bool has_ca;
+  bool has_cert;
 };
 
-struct msocket_tls_tag {
-   mbedtls_ssl_context ssl;
-   os_socket_t fd;
-   bool is_server;
-   bool handshake_done;
-   struct msocket_tls_client_tag *client_ctx;
+struct msocket_tls_tag
+{
+  mbedtls_ssl_context ssl;
+  os_socket_t fd;
+  bool is_server;
+  bool handshake_done;
+  struct msocket_tls_client_tag *client_ctx;
 };
 
 //////////////////////////////////////////////////////////////////////////////
