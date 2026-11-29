@@ -42,11 +42,10 @@ typedef int8_t msocket_endpoint_type_t;
 
 #define MSOCKET_STATE_NONE 0u
 #define MSOCKET_STATE_LISTENING 1u
-#define MSOCKET_STATE_ACCEPTING 2u
-#define MSOCKET_STATE_PENDING 3u
-#define MSOCKET_STATE_ESTABLISHED 4u
-#define MSOCKET_STATE_CLOSING 5u
-#define MSOCKET_STATE_CLOSED 6u
+#define MSOCKET_STATE_PENDING 2u
+#define MSOCKET_STATE_ESTABLISHED 3u
+#define MSOCKET_STATE_CLOSING 4u
+#define MSOCKET_STATE_CLOSED 5u
 
 typedef uint8_t msocket_state_t;
 

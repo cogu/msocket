@@ -30,13 +30,13 @@
 #define TIMEOUT_CALL_INTERVAL_MS 1000u
 #define TIMEOUT_STEP_MS 50u
 #define MSG_BUF_SIZE 2048
-#define TIMEOUT_US 50000
 
 //////////////////////////////////////////////////////////////////////////////
 // PRIVATE FUNCTION PROTOTYPES
 //////////////////////////////////////////////////////////////////////////////
 static void msocket_timeout_reset(msocket_t *self);
 static bool msocket_timeout_increase(msocket_t *self);
+static void destroy_or_delete_child(msocket_t *child, bool placement_new);
 static msocket_error_t msocket_start_io_thread(msocket_t *self);
 static void io_task(void *arg);
 static bool io_read_dgram(msocket_t *self);
@@ -421,7 +421,6 @@ msocket_t *msocket_accept(msocket_t *self, msocket_t *child)
     msocket_os_mutex_unlock(self->os);
     return NULL;
   }
-  self->state = MSOCKET_STATE_ACCEPTING;
   msocket_os_mutex_unlock(self->os);
 
   bool placement_new = false;
@@ -437,26 +436,17 @@ msocket_t *msocket_accept(msocket_t *self, msocket_t *child)
 
   if (child == NULL)
   {
-    msocket_os_mutex_lock(self->os);
-    if (self->state == MSOCKET_STATE_ACCEPTING)
-    {
-      self->state = MSOCKET_STATE_LISTENING;
-    }
-    msocket_os_mutex_unlock(self->os);
     return NULL;
   }
 
   while (1)
   {
-    fd_set readfds;
-    FD_ZERO(&readfds);
-    FD_SET(accept_fd, &readfds);
+    os_pollfd_t pfd;
+    pfd.fd = accept_fd;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
 
-    struct timeval timeout;
-    timeout.tv_sec = 0;
-    timeout.tv_usec = TIMEOUT_US;
-
-    int activity = select((int)accept_fd + 1, &readfds, NULL, NULL, &timeout);
+    int activity = OS_POLL(&pfd, 1, (int)TIMEOUT_STEP_MS);
     if (activity > 0)
     {
       msocket_state_t state;
@@ -464,16 +454,9 @@ msocket_t *msocket_accept(msocket_t *self, msocket_t *child)
       state = self->state;
       msocket_os_mutex_unlock(self->os);
 
-      if (state != MSOCKET_STATE_ACCEPTING)
+      if ((state != MSOCKET_STATE_LISTENING) || ((pfd.revents & POLLNVAL) != 0))
       {
-        if (placement_new)
-        {
-          msocket_destroy(child);
-        }
-        else
-        {
-          msocket_delete(child);
-        }
+        destroy_or_delete_child(child, placement_new);
         return NULL;
       }
       break;
@@ -485,16 +468,9 @@ msocket_t *msocket_accept(msocket_t *self, msocket_t *child)
       state = self->state;
       msocket_os_mutex_unlock(self->os);
 
-      if (state != MSOCKET_STATE_ACCEPTING)
+      if (state != MSOCKET_STATE_LISTENING)
       {
-        if (placement_new)
-        {
-          msocket_destroy(child);
-        }
-        else
-        {
-          msocket_delete(child);
-        }
+        destroy_or_delete_child(child, placement_new);
         return NULL;
       }
     }
@@ -504,20 +480,7 @@ msocket_t *msocket_accept(msocket_t *self, msocket_t *child)
       {
         continue;
       }
-      msocket_os_mutex_lock(self->os);
-      if (self->state == MSOCKET_STATE_ACCEPTING)
-      {
-        self->state = MSOCKET_STATE_LISTENING;
-      }
-      msocket_os_mutex_unlock(self->os);
-      if (placement_new)
-      {
-        msocket_destroy(child);
-      }
-      else
-      {
-        msocket_delete(child);
-      }
+      destroy_or_delete_child(child, placement_new);
       return NULL;
     }
   }
@@ -606,23 +569,9 @@ msocket_t *msocket_accept(msocket_t *self, msocket_t *child)
     }
   }
 
-  msocket_os_mutex_lock(self->os);
-  if (self->state == MSOCKET_STATE_ACCEPTING)
-  {
-    self->state = MSOCKET_STATE_LISTENING;
-  }
-  msocket_os_mutex_unlock(self->os);
-
   if (result != MSOCKET_NO_ERROR)
   {
-    if (placement_new)
-    {
-      msocket_destroy(child);
-    }
-    else
-    {
-      msocket_delete(child);
-    }
+    destroy_or_delete_child(child, placement_new);
     return NULL;
   }
 
@@ -1112,6 +1061,21 @@ static bool msocket_timeout_increase(msocket_t *self)
   return false;
 }
 
+static void destroy_or_delete_child(msocket_t *child, bool placement_new)
+{
+  if (child != NULL)
+  {
+    if (placement_new)
+    {
+      msocket_destroy(child);
+    }
+    else
+    {
+      msocket_delete(child);
+    }
+  }
+}
+
 static bool io_read_dgram(msocket_t *self)
 {
   char peer_addr[MSOCKET_ADDRSTRLEN];
@@ -1268,44 +1232,47 @@ static void io_task(void *arg)
       }
     }
 #endif
-    fd_set readfds;
-    FD_ZERO(&readfds);
-    int max_sd = -1;
+    os_pollfd_t pfd;
+    bool is_dgram = false;
 
     if ((self->socket_mode & MSOCKET_MODE_DGRAM) && OS_SOCKET_IS_VALID(self->os->udp_sockfd))
     {
-      FD_SET(self->os->udp_sockfd, &readfds);
-      max_sd = (int)self->os->udp_sockfd;
+      pfd.fd = self->os->udp_sockfd;
+      is_dgram = true;
     }
     else if ((self->socket_mode & MSOCKET_MODE_STREAM) && OS_SOCKET_IS_VALID(self->os->tcp_sockfd))
     {
-      FD_SET(self->os->tcp_sockfd, &readfds);
-      max_sd = (int)self->os->tcp_sockfd;
+      pfd.fd = self->os->tcp_sockfd;
     }
     else
     {
       break;
     }
+    pfd.events = POLLIN;
+    pfd.revents = 0;
 
-    struct timeval timeout;
-    timeout.tv_sec = 0;
-    timeout.tv_usec = TIMEOUT_US;
-
-    int activity = select(max_sd + 1, &readfds, NULL, NULL, &timeout);
+    int activity = OS_POLL(&pfd, 1, (int)TIMEOUT_STEP_MS);
     if (activity > 0)
     {
-      if ((self->socket_mode & MSOCKET_MODE_DGRAM) && FD_ISSET(self->os->udp_sockfd, &readfds))
+      if ((pfd.revents & POLLNVAL) != 0)
       {
-        if (!io_read_dgram(self))
-        {
-          break;
-        }
+        break;
       }
-      else if ((self->socket_mode & MSOCKET_MODE_STREAM) && FD_ISSET(self->os->tcp_sockfd, &readfds))
+      if ((pfd.revents & (POLLIN | POLLHUP | POLLERR)) != 0)
       {
-        if (!io_read_stream(self))
+        if (is_dgram)
         {
-          break;
+          if (!io_read_dgram(self))
+          {
+            break;
+          }
+        }
+        else
+        {
+          if (!io_read_stream(self))
+          {
+            break;
+          }
         }
       }
     }

@@ -13,6 +13,11 @@
 #include "msocket_internal.h"
 #include "test_common.h"
 #include <string.h>
+#ifndef _WIN32
+# include <fcntl.h>
+# include <sys/resource.h>
+# include <sys/select.h>
+#endif
 
 #define TCP_PORT 19876u
 #define UDP_PORT 19877u
@@ -385,7 +390,156 @@ static void test_unix_listen_backlog_burst(CuTest *tc)
   msocket_delete(srv);
   unlink(sock_path);
 }
+
+static void test_poll_handles_high_fd_above_fd_setsize(CuTest *tc)
+{
+  struct rlimit limit;
+  if (getrlimit(RLIMIT_NOFILE, &limit) != 0)
+  {
+    return;
+  }
+  const rlim_t target_min_fd = (rlim_t)FD_SETSIZE + 32u;
+  if (limit.rlim_cur <= target_min_fd)
+  {
+    if (limit.rlim_max <= target_min_fd)
+    {
+      return; /* Environment caps RLIMIT_NOFILE below FD_SETSIZE + 32 */
+    }
+    limit.rlim_cur = target_min_fd + 32u;
+    if (setrlimit(RLIMIT_NOFILE, &limit) != 0)
+    {
+      return;
+    }
+  }
+
+  const char *sock_path = "/tmp/test_msocket_high_fd.sock";
+  unlink(sock_path);
+
+  int raw_fd = socket(PF_LOCAL, SOCK_STREAM, 0);
+  CuAssertTrue(tc, raw_fd >= 0);
+
+  struct sockaddr_un saddr;
+  memset(&saddr, 0, sizeof(saddr));
+  saddr.sun_family = AF_UNIX;
+  strncpy(saddr.sun_path, sock_path, sizeof(saddr.sun_path) - 1);
+  CuAssertIntEquals(tc, 0, bind(raw_fd, (struct sockaddr *)&saddr, sizeof(saddr)));
+  CuAssertIntEquals(tc, 0, listen(raw_fd, MSOCKET_LISTEN_BACKLOG));
+
+  int high_listen_fd = fcntl(raw_fd, F_DUPFD, FD_SETSIZE + 16);
+  close(raw_fd);
+  CuAssertTrue(tc, high_listen_fd >= FD_SETSIZE);
+
+  msocket_t *srv = msocket_new(MSOCKET_ADDR_UNIX);
+  CuAssertPtrNotNull(tc, srv);
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_unix_listen_fd(srv, high_listen_fd));
+
+  g_sem_client_connected = msocket_sem_new(0u);
+  g_sem_server_received = msocket_sem_new(0u);
+  g_sem_client_received = msocket_sem_new(0u);
+  g_accepted_peer = NULL;
+  g_client_recv_buf[0] = '\0';
+  g_server_recv_buf[0] = '\0';
+
+  msocket_t *cli = msocket_new(MSOCKET_ADDR_UNIX);
+  CuAssertPtrNotNull(tc, cli);
+  msocket_handler_t cli_handler;
+  memset(&cli_handler, 0, sizeof(cli_handler));
+  cli_handler.stream_connected = client_on_connected;
+  cli_handler.stream_data = client_on_data;
+  msocket_set_handler(cli, &cli_handler, NULL);
+
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_unix_connect(cli, sock_path));
+
+  /* Accept on listener fd >= FD_SETSIZE */
+  msocket_t *peer = msocket_accept(srv, NULL);
+  CuAssertPtrNotNull(tc, peer);
+
+  /* Relocate accepted peer fd >= FD_SETSIZE before starting io_task() */
+  int high_peer_fd = fcntl(peer->os->tcp_sockfd, F_DUPFD, FD_SETSIZE + 17);
+  CuAssertTrue(tc, high_peer_fd >= FD_SETSIZE);
+  close(peer->os->tcp_sockfd);
+  peer->os->tcp_sockfd = high_peer_fd;
+  g_accepted_peer = peer;
+
+  msocket_handler_t srv_handler;
+  memset(&srv_handler, 0, sizeof(srv_handler));
+  srv_handler.stream_data = server_on_data;
+  msocket_set_handler(peer, &srv_handler, NULL);
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_start_io(peer));
+
+  int attempts = 0;
+  while (msocket_sem_test(g_sem_client_connected) <= 0 && attempts++ < 50)
+  {
+    msocket_sleep_ms(20u);
+  }
+  CuAssertTrue(tc, attempts < 50);
+
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_send(cli, "HiFD!", 5u));
+
+  attempts = 0;
+  while (msocket_sem_test(g_sem_server_received) <= 0 && attempts++ < 50)
+  {
+    msocket_sleep_ms(20u);
+  }
+  CuAssertTrue(tc, attempts < 50);
+  CuAssertStrEquals(tc, "HiFD!", g_server_recv_buf);
+
+  attempts = 0;
+  while (msocket_sem_test(g_sem_client_received) <= 0 && attempts++ < 50)
+  {
+    msocket_sleep_ms(20u);
+  }
+  CuAssertTrue(tc, attempts < 50);
+  CuAssertStrEquals(tc, "Pong!", g_client_recv_buf);
+
+  msocket_close(cli);
+  msocket_delete(cli);
+  msocket_close(peer);
+  msocket_delete(peer);
+  g_accepted_peer = NULL;
+  msocket_close(srv);
+  msocket_delete(srv);
+  unlink(sock_path);
+
+  msocket_sem_delete(g_sem_client_connected);
+  msocket_sem_delete(g_sem_server_received);
+  msocket_sem_delete(g_sem_client_received);
+}
 #endif
+
+typedef struct accept_state_ctx_tag
+{
+  msocket_t *listener;
+  msocket_t *result;
+} accept_state_ctx_t;
+
+static void accept_state_worker(void *arg)
+{
+  accept_state_ctx_t *ctx = (accept_state_ctx_t *)arg;
+  ctx->result = msocket_accept(ctx->listener, NULL);
+}
+
+static void test_listener_state_remains_listening_during_accept(CuTest *tc)
+{
+  msocket_t *srv = msocket_new(MSOCKET_ADDR_INET);
+  CuAssertPtrNotNull(tc, srv);
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_listen(srv, MSOCKET_MODE_STREAM, TCP_PORT + 10u, "127.0.0.1"));
+  CuAssertIntEquals(tc, MSOCKET_STATE_LISTENING, msocket_state(srv));
+
+  accept_state_ctx_t ctx = {srv, (msocket_t *)0x1};
+  msocket_thread_t *worker = msocket_thread_create(accept_state_worker, &ctx);
+  CuAssertPtrNotNull(tc, worker);
+
+  msocket_sleep_ms(40u);
+  CuAssertIntEquals(tc, MSOCKET_STATE_LISTENING, msocket_state(srv));
+
+  msocket_close(srv);
+  msocket_thread_join(worker);
+  msocket_thread_delete(worker);
+
+  CuAssertPtrEquals(tc, NULL, ctx.result);
+  msocket_delete(srv);
+}
 
 CuSuite *testsuite_msocket_loopback(void)
 {
@@ -394,8 +548,10 @@ CuSuite *testsuite_msocket_loopback(void)
   SUITE_ADD_TEST(suite, test_udp_loopback);
   SUITE_ADD_TEST(suite, test_tcp_send_to_closed_peer_returns_error_without_sigpipe);
   SUITE_ADD_TEST(suite, test_tcp_listen_backlog_burst);
+  SUITE_ADD_TEST(suite, test_listener_state_remains_listening_during_accept);
 #ifndef _WIN32
   SUITE_ADD_TEST(suite, test_unix_listen_backlog_burst);
+  SUITE_ADD_TEST(suite, test_poll_handles_high_fd_above_fd_setsize);
 #endif
   return suite;
 }

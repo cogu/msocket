@@ -36,7 +36,7 @@ Retries after EINTR are immediate, however. Test CPU usage, inactivity accountin
 
 In msocket, all TCP sockets are automatically using TCP_NODELAY. This feature should be optional using a setting or config.
 
-## 6. Remove state MSOCKET_STATE_ACCEPTING
+## 6. Remove state MSOCKET_STATE_ACCEPTING (Completed)
 
 The MSOCKET_STATE_ACCEPTING doesn't serve any purpose except for debugging. It should be removed.
 
@@ -63,7 +63,7 @@ Accepted and connected TCP sockets do not currently enable `SO_KEEPALIVE`. When 
 
 - Add an optional TCP keepalive configuration API enabling `SO_KEEPALIVE` with configurable idle, interval, and probe count settings (Linux: `TCP_KEEPIDLE`, `TCP_KEEPINTVL`, `TCP_KEEPCNT`; Windows: `WSAIoctl(..., SIO_KEEPALIVE_VALS, ...)`).
 
-## 11. Replace `select()` with `poll()` / `WSAPoll()`
+## 11. Replace `select()` with `poll()` / `WSAPoll()` (Completed)
 
 Both `msocket_accept()` and `io_task()` in [msocket_common.c](source/msocket_common.c) use `select()` with `fd_set`. On POSIX systems, `fd_set` is capped at `FD_SETSIZE` (`1024` on Linux), and passing any socket descriptor `>= FD_SETSIZE` to `FD_SET()` causes undefined behavior / stack corruption.
 

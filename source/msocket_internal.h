@@ -33,6 +33,8 @@
 
 /* Sockets */
 typedef SOCKET os_socket_t;
+typedef WSAPOLLFD os_pollfd_t;
+typedef ULONG os_nfds_t;
 # define OS_SOCKET_INVALID INVALID_SOCKET
 # define OS_SOCKET_IS_INVALID(s) ((s) == INVALID_SOCKET)
 # define OS_SOCKET_IS_VALID(s) ((s) != INVALID_SOCKET)
@@ -41,6 +43,7 @@ typedef SOCKET os_socket_t;
 # define OS_SOCKOPT_CAST(ptr) ((const char *)(ptr))
 # define OS_SOCK_LEN_T int
 # define OS_SOCKET_ERRNO_IS_INTR() (WSAGetLastError() == WSAEINTR)
+# define OS_POLL(fds, nfds, timeout_ms) WSAPoll((fds), (nfds), (timeout_ms))
 
 /* Mutex */
 # define MUTEX_T CRITICAL_SECTION
@@ -75,6 +78,7 @@ typedef SOCKET os_socket_t;
 # include <arpa/inet.h>
 # include <netinet/in.h>
 # include <netinet/tcp.h>
+# include <poll.h>
 # include <pthread.h>
 # include <semaphore.h>
 # include <sys/socket.h>
@@ -88,6 +92,8 @@ typedef SOCKET os_socket_t;
 
 /* Sockets */
 typedef int os_socket_t;
+typedef struct pollfd os_pollfd_t;
+typedef nfds_t os_nfds_t;
 # define OS_SOCKET_INVALID (-1)
 # define OS_SOCKET_IS_INVALID(s) ((s) < 0)
 # define OS_SOCKET_IS_VALID(s) ((s) >= 0)
@@ -96,6 +102,7 @@ typedef int os_socket_t;
 # define OS_SOCKOPT_CAST(ptr) ((const void *)(ptr))
 # define OS_SOCK_LEN_T socklen_t
 # define OS_SOCKET_ERRNO_IS_INTR() (errno == EINTR)
+# define OS_POLL(fds, nfds, timeout_ms) poll((fds), (nfds), (timeout_ms))
 
 /* Mutex */
 # define MUTEX_T pthread_mutex_t
