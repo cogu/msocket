@@ -7,7 +7,7 @@ Can we improve this design?
 
 Review the non-EINTR readiness-error exit path in [msocket_common.c](source/msocket_common.c) as part of this work. Define consistent error notification, connection-state updates, and cleanup when the I/O thread terminates unexpectedly. Keep intentional shutdown separate and avoid duplicate disconnect callbacks.
 
-## 2. Recoverable accept errors must not stop the listener
+## 2. Recoverable accept errors must not stop the listener (Completed)
 
 The readiness wait retries EINTR, but a failure of the actual accept() call returns NULL from [msocket_common.c](source/msocket_common.c). The accept loop in [msocket_server.c](source/msocket_server.c) then terminates and deletes the listener, including for EINTR, EACCES, or EPERM. Existing connections may continue, but no new connections are accepted.
 
@@ -26,7 +26,7 @@ The plain recv() path in [msocket_common.c](source/msocket_common.c) treats ever
 - Preserve the existing handling of orderly peer closure and distinguish other receive errors.
 - Add an injected-interruption test verifying that the connection remains usable.
 
-## 4. Validate readiness retries under sustained signals
+## 4. Validate readiness retries under sustained signals (Completed)
 
 The I/O readiness loop in [msocket_common.c](source/msocket_common.c) already separates actual timeouts from errors: EINTR retries, other errors exit, and only a genuine timeout advances inactivity handling. The old timeout misclassification is therefore fixed.
 

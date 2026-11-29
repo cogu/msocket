@@ -12,6 +12,7 @@
 #include "msocket_internal.h"
 #include "msocket_server.h"
 #include "test_common.h"
+#include <errno.h>
 #include <string.h>
 
 #define SERVER_TEST_PORT 19878u
@@ -704,6 +705,219 @@ static void test_msocket_server_rapid_accept_shutdown(CuTest *tc)
   }
 }
 
+static MUTEX_T m_accept_fault_lock;
+static int m_accept_fault_errors[8];
+static int m_accept_fault_index = 0;
+static int m_accept_fault_count = 0;
+static bool m_accept_fault_persistent = false;
+static int m_accept_fault_persistent_err = 0;
+static int m_accept_fault_calls = 0;
+
+static os_socket_t accept_fault_hook(os_socket_t fd, struct sockaddr *addr, OS_SOCK_LEN_T *addrlen)
+{
+  bool inject = false;
+  int err_to_set = 0;
+  MUTEX_LOCK(m_accept_fault_lock);
+  m_accept_fault_calls++;
+  if (m_accept_fault_persistent)
+  {
+    inject = true;
+    err_to_set = m_accept_fault_persistent_err;
+  }
+  else if (m_accept_fault_index < m_accept_fault_count)
+  {
+    inject = true;
+    err_to_set = m_accept_fault_errors[m_accept_fault_index++];
+  }
+  MUTEX_UNLOCK(m_accept_fault_lock);
+
+  if (inject)
+  {
+    OS_SOCKET_SET_LAST_ERROR(err_to_set);
+    return OS_SOCKET_INVALID;
+  }
+  return accept(fd, addr, addrlen);
+}
+
+static void test_msocket_accept_preserves_errno_on_failure(CuTest *tc)
+{
+  const uint16_t port = 19920u;
+  MUTEX_INIT(m_accept_fault_lock);
+  MUTEX_LOCK(m_accept_fault_lock);
+  m_accept_fault_persistent = false;
+  m_accept_fault_index = 0;
+  m_accept_fault_count = 1;
+  m_accept_fault_calls = 0;
+#ifdef _WIN32
+  int const expected_err = WSAEACCES;
+#else
+  int const expected_err = EACCES;
+#endif
+  m_accept_fault_errors[0] = expected_err;
+  MUTEX_UNLOCK(m_accept_fault_lock);
+
+  msocket_t *srv = msocket_new(MSOCKET_ADDR_INET);
+  CuAssertPtrNotNull(tc, srv);
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_listen(srv, MSOCKET_MODE_STREAM, port, "127.0.0.1"));
+
+  msocket_t *cli = msocket_new(MSOCKET_ADDR_INET);
+  CuAssertPtrNotNull(tc, cli);
+  msocket_handler_t cli_handler;
+  memset(&cli_handler, 0, sizeof(cli_handler));
+  msocket_set_handler(cli, &cli_handler, NULL);
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_connect(cli, "127.0.0.1", port));
+
+  msocket_test_set_accept_hook(accept_fault_hook);
+  msocket_t *child = msocket_accept(srv, NULL);
+  int const observed_err = OS_SOCKET_GET_LAST_ERROR();
+  msocket_test_set_accept_hook(NULL);
+
+  CuAssertPtrEquals(tc, NULL, child);
+  CuAssertIntEquals(tc, expected_err, observed_err);
+
+  /* Subsequent real accept must still succeed. */
+  msocket_t *real_child = msocket_accept(srv, NULL);
+  CuAssertPtrNotNull(tc, real_child);
+
+  msocket_close(real_child);
+  msocket_delete(real_child);
+  msocket_close(cli);
+  msocket_delete(cli);
+  msocket_close(srv);
+  msocket_delete(srv);
+  MUTEX_DESTROY(m_accept_fault_lock);
+}
+
+static void test_msocket_server_accept_recoverable_errors_survive(CuTest *tc)
+{
+  const uint16_t port = 19921u;
+  MUTEX_INIT(m_accept_fault_lock);
+  m_sem_accepted = msocket_sem_new(0u);
+  m_sem_disconnected = msocket_sem_new(0u);
+
+  MUTEX_LOCK(m_accept_fault_lock);
+  m_accept_fault_persistent = false;
+  m_accept_fault_index = 0;
+  m_accept_fault_calls = 0;
+#ifdef _WIN32
+  m_accept_fault_errors[0] = WSAEINTR;
+  m_accept_fault_errors[1] = WSAECONNRESET;
+  m_accept_fault_errors[2] = WSAEACCES;
+  m_accept_fault_errors[3] = WSAEMFILE;
+  m_accept_fault_count = 4;
+#else
+  m_accept_fault_errors[0] = EINTR;
+  m_accept_fault_errors[1] = ECONNABORTED;
+  m_accept_fault_errors[2] = EPERM;
+  m_accept_fault_errors[3] = EACCES;
+  m_accept_fault_errors[4] = EMFILE;
+  m_accept_fault_count = 5;
+#endif
+  MUTEX_UNLOCK(m_accept_fault_lock);
+
+  msocket_test_set_accept_hook(accept_fault_hook);
+
+  msocket_server_t *srv = msocket_server_new(MSOCKET_ADDR_INET, NULL);
+  CuAssertPtrNotNull(tc, srv);
+  msocket_handler_t handler;
+  memset(&handler, 0, sizeof(handler));
+  handler.stream_accept = on_server_accept_default;
+  msocket_server_set_handler(srv, &handler, NULL);
+  msocket_server_start(srv, NULL, 0u, port);
+
+  msocket_t *cli = msocket_new(MSOCKET_ADDR_INET);
+  CuAssertPtrNotNull(tc, cli);
+  msocket_handler_t cli_handler;
+  memset(&cli_handler, 0, sizeof(cli_handler));
+  msocket_set_handler(cli, &cli_handler, NULL);
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_connect(cli, "127.0.0.1", port));
+
+  /* Backoff for 3 recoverable errors (50+100+200=350ms) then real accept succeeds. */
+  int attempts = 0;
+  while (msocket_sem_test(m_sem_accepted) <= 0 && attempts++ < 100)
+  {
+    msocket_sleep_ms(20u);
+  }
+  CuAssertTrue(tc, attempts < 100);
+
+  MUTEX_LOCK(m_accept_fault_lock);
+  int const injected = m_accept_fault_index;
+  int const expected = m_accept_fault_count;
+  MUTEX_UNLOCK(m_accept_fault_lock);
+  CuAssertIntEquals(tc, expected, injected);
+
+  msocket_close(cli);
+  msocket_delete(cli);
+
+  attempts = 0;
+  while (msocket_sem_test(m_sem_disconnected) <= 0 && attempts++ < 50)
+  {
+    msocket_sleep_ms(20u);
+  }
+  CuAssertTrue(tc, attempts < 50);
+
+  uint64_t const stop_start = msocket_monotonic_time_ms();
+  msocket_server_delete(srv);
+  uint64_t const stop_elapsed = msocket_monotonic_time_ms() - stop_start;
+  msocket_test_set_accept_hook(NULL);
+  CuAssertTrue(tc, stop_elapsed < 300u);
+
+  msocket_sem_delete(m_sem_accepted);
+  msocket_sem_delete(m_sem_disconnected);
+  MUTEX_DESTROY(m_accept_fault_lock);
+}
+
+static void test_msocket_server_accept_persistent_eperm_backs_off_and_shuts_down_promptly(CuTest *tc)
+{
+  const uint16_t port = 19922u;
+  MUTEX_INIT(m_accept_fault_lock);
+  MUTEX_LOCK(m_accept_fault_lock);
+  m_accept_fault_persistent = true;
+#ifdef _WIN32
+  m_accept_fault_persistent_err = WSAEACCES;
+#else
+  m_accept_fault_persistent_err = EPERM;
+#endif
+  m_accept_fault_calls = 0;
+  MUTEX_UNLOCK(m_accept_fault_lock);
+
+  msocket_test_set_accept_hook(accept_fault_hook);
+
+  msocket_server_t *srv = msocket_server_new(MSOCKET_ADDR_INET, NULL);
+  CuAssertPtrNotNull(tc, srv);
+  msocket_handler_t handler;
+  memset(&handler, 0, sizeof(handler));
+  handler.stream_accept = on_server_accept_default;
+  msocket_server_set_handler(srv, &handler, NULL);
+  msocket_server_start(srv, NULL, 0u, port);
+
+  msocket_t *cli = msocket_new(MSOCKET_ADDR_INET);
+  CuAssertPtrNotNull(tc, cli);
+  msocket_handler_t cli_handler;
+  memset(&cli_handler, 0, sizeof(cli_handler));
+  msocket_set_handler(cli, &cli_handler, NULL);
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_connect(cli, "127.0.0.1", port));
+
+  /* Wait 300ms under continuous EPERM: backoff must avoid spinning (at most a handful of retries). */
+  msocket_sleep_ms(300u);
+  MUTEX_LOCK(m_accept_fault_lock);
+  int const calls = m_accept_fault_calls;
+  MUTEX_UNLOCK(m_accept_fault_lock);
+  CuAssertTrue(tc, calls >= 1);
+  CuAssertTrue(tc, calls <= 8);
+
+  /* Shutdown must terminate promptly even while backing off. */
+  uint64_t const stop_start = msocket_monotonic_time_ms();
+  msocket_server_delete(srv);
+  uint64_t const stop_elapsed = msocket_monotonic_time_ms() - stop_start;
+  msocket_test_set_accept_hook(NULL);
+  CuAssertTrue(tc, stop_elapsed < 300u);
+
+  msocket_close(cli);
+  msocket_delete(cli);
+  MUTEX_DESTROY(m_accept_fault_lock);
+}
+
 CuSuite *testsuite_msocket_server(void)
 {
   CuSuite *suite = CuSuiteNew();
@@ -714,6 +928,9 @@ CuSuite *testsuite_msocket_server(void)
   SUITE_ADD_TEST(suite, test_msocket_server_manual_cleanup_default);
   SUITE_ADD_TEST(suite, test_msocket_server_disable_cleanup);
   SUITE_ADD_TEST(suite, test_msocket_server_rapid_accept_shutdown);
+  SUITE_ADD_TEST(suite, test_msocket_accept_preserves_errno_on_failure);
+  SUITE_ADD_TEST(suite, test_msocket_server_accept_recoverable_errors_survive);
+  SUITE_ADD_TEST(suite, test_msocket_server_accept_persistent_eperm_backs_off_and_shuts_down_promptly);
 #ifndef _WIN32
   SUITE_ADD_TEST(suite, test_msocket_server_unix_start_fd);
   SUITE_ADD_TEST(suite, test_msocket_unix_peer_credentials);

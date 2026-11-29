@@ -22,6 +22,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 //////////////////////////////////////////////////////////////////////////////
@@ -50,6 +51,16 @@ static void *thread_runner(void *arg);
 void msocket_os_init(void) {}
 
 void msocket_os_cleanup(void) {}
+
+uint64_t msocket_monotonic_time_ms(void)
+{
+  struct timespec ts;
+  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+  {
+    return 0u;
+  }
+  return ((uint64_t)ts.tv_sec * 1000u) + ((uint64_t)ts.tv_nsec / 1000000u);
+}
 
 //////////////////////////////////////////////////////////////////////////////
 // PLATFORM THREADING & SYNC

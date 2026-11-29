@@ -37,6 +37,7 @@
 #ifdef MSOCKET_UNIT_TEST
 static msocket_test_poll_hook_t m_test_poll_hook = NULL;
 static msocket_test_recv_hook_t m_test_recv_hook = NULL;
+static msocket_test_accept_hook_t m_test_accept_hook = NULL;
 #endif
 
 //////////////////////////////////////////////////////////////////////////////
@@ -44,8 +45,10 @@ static msocket_test_recv_hook_t m_test_recv_hook = NULL;
 //////////////////////////////////////////////////////////////////////////////
 static int do_poll(os_pollfd_t *fds, os_nfds_t nfds, int timeout_ms);
 static int do_recv(os_socket_t fd, char *buf, int len, int flags);
+static os_socket_t do_accept(os_socket_t fd, struct sockaddr *addr, OS_SOCK_LEN_T *addrlen);
+static bool accept_error_is_immediate_retry(int err);
 static void msocket_timeout_reset(msocket_t *self);
-static bool msocket_timeout_increase(msocket_t *self);
+static void msocket_common_on_timeout_elapsed(msocket_t *self, uint32_t elapsed_ms);
 static void destroy_or_delete_child(msocket_t *child, bool placement_new);
 static msocket_error_t msocket_start_io_thread(msocket_t *self);
 static void io_task(void *arg);
@@ -469,7 +472,6 @@ msocket_t *msocket_accept(msocket_t *self, msocket_t *child)
         destroy_or_delete_child(child, placement_new);
         return NULL;
       }
-      break;
     }
     else if (activity == 0)
     {
@@ -483,105 +485,131 @@ msocket_t *msocket_accept(msocket_t *self, msocket_t *child)
         destroy_or_delete_child(child, placement_new);
         return NULL;
       }
+      continue;
     }
     else
     {
+      int const poll_err = OS_SOCKET_GET_LAST_ERROR();
       if (OS_SOCKET_ERRNO_IS_INTR())
       {
+        if (msocket_state(self) != MSOCKET_STATE_LISTENING)
+        {
+          destroy_or_delete_child(child, placement_new);
+          OS_SOCKET_SET_LAST_ERROR(poll_err);
+          return NULL;
+        }
         continue;
       }
       destroy_or_delete_child(child, placement_new);
+      OS_SOCKET_SET_LAST_ERROR(poll_err);
       return NULL;
     }
-  }
 
-  os_socket_t sockfd;
-  int one = 1;
-  msocket_error_t result = MSOCKET_NO_ERROR;
+    os_socket_t sockfd = OS_SOCKET_INVALID;
+    int one = 1;
+    msocket_error_t result = MSOCKET_NO_ERROR;
+    int accept_err = 0;
 
-  if (self->address_family == MSOCKET_ADDR_UNIX)
-  {
-    sockfd = accept(accept_fd, NULL, NULL);
-    if (OS_SOCKET_IS_INVALID(sockfd))
+    if (self->address_family == MSOCKET_ADDR_UNIX)
     {
-      result = MSOCKET_SOCKET_ERROR;
+      sockfd = do_accept(accept_fd, NULL, NULL);
+      if (OS_SOCKET_IS_INVALID(sockfd))
+      {
+        accept_err = OS_SOCKET_GET_LAST_ERROR();
+        result = MSOCKET_SOCKET_ERROR;
+      }
+      else
+      {
+        child->os->tcp_sockfd = sockfd;
+        strcpy(child->stream_info.addr, "local");
+        child->stream_info.port = 0;
+      }
     }
-    else
+    else if (self->address_family == MSOCKET_ADDR_INET6)
     {
-      child->os->tcp_sockfd = sockfd;
-      strcpy(child->stream_info.addr, "local");
-      child->stream_info.port = 0;
+      struct sockaddr_in6 cli_addr6;
+      OS_SOCK_LEN_T cli_len = (OS_SOCK_LEN_T)sizeof(cli_addr6);
+      memset(&cli_addr6, 0, sizeof(cli_addr6));
+      sockfd = do_accept(accept_fd, (struct sockaddr *)&cli_addr6, &cli_len);
+      if (OS_SOCKET_IS_INVALID(sockfd))
+      {
+        accept_err = OS_SOCKET_GET_LAST_ERROR();
+        result = MSOCKET_SOCKET_ERROR;
+      }
+      else if (inet_ntop(AF_INET6, &(cli_addr6.sin6_addr), child->stream_info.addr, MSOCKET_ADDRSTRLEN) == NULL)
+      {
+        accept_err = OS_SOCKET_GET_LAST_ERROR();
+        OS_SOCKET_CLOSE(sockfd);
+        result = MSOCKET_SOCKET_ERROR;
+      }
+      else
+      {
+        child->stream_info.port = ntohs(cli_addr6.sin6_port);
+        setsockopt(sockfd, IPPROTO_TCP, TCP_NODELAY, OS_SOCKOPT_CAST(&one), sizeof(one));
+        child->os->tcp_sockfd = sockfd;
+      }
     }
-  }
-  else if (self->address_family == MSOCKET_ADDR_INET6)
-  {
-    struct sockaddr_in6 cli_addr6;
-    OS_SOCK_LEN_T cli_len = (OS_SOCK_LEN_T)sizeof(cli_addr6);
-    memset(&cli_addr6, 0, sizeof(cli_addr6));
-    sockfd = accept(accept_fd, (struct sockaddr *)&cli_addr6, &cli_len);
-    if (OS_SOCKET_IS_INVALID(sockfd))
+    else if (self->address_family == MSOCKET_ADDR_VSOCK)
     {
-      result = MSOCKET_SOCKET_ERROR;
-    }
-    else if (inet_ntop(AF_INET6, &(cli_addr6.sin6_addr), child->stream_info.addr, MSOCKET_ADDRSTRLEN) == NULL)
-    {
-      OS_SOCKET_CLOSE(sockfd);
-      result = MSOCKET_SOCKET_ERROR;
-    }
-    else
-    {
-      child->stream_info.port = ntohs(cli_addr6.sin6_port);
-      setsockopt(sockfd, IPPROTO_TCP, TCP_NODELAY, OS_SOCKOPT_CAST(&one), sizeof(one));
-      child->os->tcp_sockfd = sockfd;
-    }
-  }
-  else if (self->address_family == MSOCKET_ADDR_VSOCK)
-  {
 #if defined(__linux__) && defined(AF_VSOCK)
-    struct sockaddr_vm cli_addr_vm;
-    OS_SOCK_LEN_T cli_len = (OS_SOCK_LEN_T)sizeof(cli_addr_vm);
-    memset(&cli_addr_vm, 0, sizeof(cli_addr_vm));
-    sockfd = accept(accept_fd, (struct sockaddr *)&cli_addr_vm, &cli_len);
-    if (OS_SOCKET_IS_INVALID(sockfd))
-    {
-      result = MSOCKET_SOCKET_ERROR;
-    }
-    else
-    {
-      snprintf(child->stream_info.addr, MSOCKET_ADDRSTRLEN, "cid:%u", cli_addr_vm.svm_cid);
-      child->stream_info.port = (uint16_t)(cli_addr_vm.svm_port & 0xFFFF);
-      child->os->tcp_sockfd = sockfd;
-    }
+      struct sockaddr_vm cli_addr_vm;
+      OS_SOCK_LEN_T cli_len = (OS_SOCK_LEN_T)sizeof(cli_addr_vm);
+      memset(&cli_addr_vm, 0, sizeof(cli_addr_vm));
+      sockfd = do_accept(accept_fd, (struct sockaddr *)&cli_addr_vm, &cli_len);
+      if (OS_SOCKET_IS_INVALID(sockfd))
+      {
+        accept_err = OS_SOCKET_GET_LAST_ERROR();
+        result = MSOCKET_SOCKET_ERROR;
+      }
+      else
+      {
+        snprintf(child->stream_info.addr, MSOCKET_ADDRSTRLEN, "cid:%u", cli_addr_vm.svm_cid);
+        child->stream_info.port = (uint16_t)(cli_addr_vm.svm_port & 0xFFFF);
+        child->os->tcp_sockfd = sockfd;
+      }
 #else
-    result = MSOCKET_NOT_IMPLEMENTED_ERROR;
+      result = MSOCKET_NOT_IMPLEMENTED_ERROR;
 #endif
-  }
-  else
-  {
-    struct sockaddr_in cli_addr;
-    OS_SOCK_LEN_T cli_len = (OS_SOCK_LEN_T)sizeof(cli_addr);
-    memset(&cli_addr, 0, sizeof(cli_addr));
-    sockfd = accept(accept_fd, (struct sockaddr *)&cli_addr, &cli_len);
-    if (OS_SOCKET_IS_INVALID(sockfd))
-    {
-      result = MSOCKET_SOCKET_ERROR;
-    }
-    else if (inet_ntop(AF_INET, &(cli_addr.sin_addr), child->stream_info.addr, MSOCKET_ADDRSTRLEN) == NULL)
-    {
-      OS_SOCKET_CLOSE(sockfd);
-      result = MSOCKET_SOCKET_ERROR;
     }
     else
     {
-      child->stream_info.port = ntohs(cli_addr.sin_port);
-      setsockopt(sockfd, IPPROTO_TCP, TCP_NODELAY, OS_SOCKOPT_CAST(&one), sizeof(one));
-      child->os->tcp_sockfd = sockfd;
+      struct sockaddr_in cli_addr;
+      OS_SOCK_LEN_T cli_len = (OS_SOCK_LEN_T)sizeof(cli_addr);
+      memset(&cli_addr, 0, sizeof(cli_addr));
+      sockfd = do_accept(accept_fd, (struct sockaddr *)&cli_addr, &cli_len);
+      if (OS_SOCKET_IS_INVALID(sockfd))
+      {
+        accept_err = OS_SOCKET_GET_LAST_ERROR();
+        result = MSOCKET_SOCKET_ERROR;
+      }
+      else if (inet_ntop(AF_INET, &(cli_addr.sin_addr), child->stream_info.addr, MSOCKET_ADDRSTRLEN) == NULL)
+      {
+        accept_err = OS_SOCKET_GET_LAST_ERROR();
+        OS_SOCKET_CLOSE(sockfd);
+        result = MSOCKET_SOCKET_ERROR;
+      }
+      else
+      {
+        child->stream_info.port = ntohs(cli_addr.sin_port);
+        setsockopt(sockfd, IPPROTO_TCP, TCP_NODELAY, OS_SOCKOPT_CAST(&one), sizeof(one));
+        child->os->tcp_sockfd = sockfd;
+      }
     }
-  }
 
-  if (result != MSOCKET_NO_ERROR)
-  {
+    if (result == MSOCKET_NO_ERROR)
+    {
+      break;
+    }
+
+    /* Retry immediately on interrupted or aborted-peer accept errors if still listening. */
+    if ((result == MSOCKET_SOCKET_ERROR) && accept_error_is_immediate_retry(accept_err) &&
+      (msocket_state(self) == MSOCKET_STATE_LISTENING))
+    {
+      continue;
+    }
+
     destroy_or_delete_child(child, placement_new);
+    OS_SOCKET_SET_LAST_ERROR(accept_err);
     return NULL;
   }
 
@@ -1010,28 +1038,34 @@ void msocket_common_on_udp_msg(
   }
 }
 
-void msocket_common_on_timeout(msocket_t *self)
-{
-  if (self != NULL)
-  {
-    bool trigger = false;
-    uint32_t inactivity_ms = 0u;
-    msocket_os_mutex_lock(self->os);
-    if (self->state == MSOCKET_STATE_ESTABLISHED)
-    {
-      trigger = msocket_timeout_increase(self);
-      if (trigger)
-      {
-        inactivity_ms = self->inactivity_ms;
-      }
-    }
-    msocket_os_mutex_unlock(self->os);
+void msocket_common_on_timeout(msocket_t *self) { msocket_common_on_timeout_elapsed(self, TIMEOUT_STEP_MS); }
 
-    if (trigger && self->handler_table != NULL && self->handler_table->stream_inactivity != NULL)
-    {
-      self->handler_table->stream_inactivity(self->handler_arg, (void *)self, inactivity_ms);
-    }
+bool msocket_accept_error_is_backoff_recoverable(int err)
+{
+#ifdef _WIN32
+  switch (err)
+  {
+  case WSAEMFILE:
+  case WSAENOBUFS:
+  case WSAEACCES:
+    return true;
+  default:
+    return false;
   }
+#else
+  switch (err)
+  {
+  case EMFILE:
+  case ENFILE:
+  case ENOBUFS:
+  case ENOMEM:
+  case EACCES:
+  case EPERM:
+    return true;
+  default:
+    return false;
+  }
+#endif
 }
 
 void msocket_common_reset(msocket_t *self)
@@ -1053,6 +1087,8 @@ void msocket_common_reset(msocket_t *self)
 void msocket_test_set_poll_hook(msocket_test_poll_hook_t hook) { m_test_poll_hook = hook; }
 
 void msocket_test_set_recv_hook(msocket_test_recv_hook_t hook) { m_test_recv_hook = hook; }
+
+void msocket_test_set_accept_hook(msocket_test_accept_hook_t hook) { m_test_accept_hook = hook; }
 #endif
 
 static int do_poll(os_pollfd_t *fds, os_nfds_t nfds, int timeout_ms)
@@ -1077,6 +1113,77 @@ static int do_recv(os_socket_t fd, char *buf, int len, int flags)
   return (int)recv(fd, buf, len, flags);
 }
 
+static os_socket_t do_accept(os_socket_t fd, struct sockaddr *addr, OS_SOCK_LEN_T *addrlen)
+{
+#ifdef MSOCKET_UNIT_TEST
+  if (m_test_accept_hook != NULL)
+  {
+    return m_test_accept_hook(fd, addr, addrlen);
+  }
+#endif
+  return accept(fd, addr, addrlen);
+}
+
+static bool accept_error_is_immediate_retry(int err)
+{
+#ifdef _WIN32
+  switch (err)
+  {
+  case WSAEINTR:
+  case WSAEWOULDBLOCK:
+  case WSAECONNRESET:
+    return true;
+  default:
+    return false;
+  }
+#else
+  switch (err)
+  {
+  case EINTR:
+  case EAGAIN:
+# if defined(EWOULDBLOCK) && (EWOULDBLOCK != EAGAIN)
+  case EWOULDBLOCK:
+# endif
+  case ECONNABORTED:
+# ifdef EPROTO
+  case EPROTO:
+# endif
+    return true;
+  default:
+    return false;
+  }
+#endif
+}
+
+static void msocket_common_on_timeout_elapsed(msocket_t *self, uint32_t elapsed_ms)
+{
+  if (self != NULL && elapsed_ms > 0u)
+  {
+    bool trigger = false;
+    uint32_t inactivity_ms = 0u;
+    msocket_os_mutex_lock(self->os);
+    if (self->state == MSOCKET_STATE_ESTABLISHED)
+    {
+      self->inactivity_ms += elapsed_ms;
+      if (self->inactivity_ms >= self->inactivity_call_ms)
+      {
+        while (self->inactivity_call_ms <= self->inactivity_ms)
+        {
+          self->inactivity_call_ms += TIMEOUT_CALL_INTERVAL_MS;
+        }
+        inactivity_ms = self->inactivity_ms;
+        trigger = true;
+      }
+    }
+    msocket_os_mutex_unlock(self->os);
+
+    if (trigger && self->handler_table != NULL && self->handler_table->stream_inactivity != NULL)
+    {
+      self->handler_table->stream_inactivity(self->handler_arg, (void *)self, inactivity_ms);
+    }
+  }
+}
+
 static void msocket_timeout_reset(msocket_t *self)
 {
   if (self != NULL)
@@ -1084,20 +1191,6 @@ static void msocket_timeout_reset(msocket_t *self)
     self->inactivity_ms = 0u;
     self->inactivity_call_ms = TIMEOUT_CALL_INTERVAL_MS;
   }
-}
-
-static bool msocket_timeout_increase(msocket_t *self)
-{
-  if (self != NULL)
-  {
-    self->inactivity_ms += TIMEOUT_STEP_MS;
-    if (self->inactivity_ms >= self->inactivity_call_ms)
-    {
-      self->inactivity_call_ms += TIMEOUT_CALL_INTERVAL_MS;
-      return true;
-    }
-  }
-  return false;
 }
 
 static void destroy_or_delete_child(msocket_t *child, bool placement_new)
@@ -1268,6 +1361,9 @@ static void io_task(void *arg)
     msocket_common_on_connected(self);
   }
 
+  uint64_t last_tick_ms = msocket_monotonic_time_ms();
+  uint64_t next_tick_ms = last_tick_ms + (uint64_t)TIMEOUT_STEP_MS;
+
   while (1)
   {
 #if defined(MSOCKET_ENABLE_TLS)
@@ -1277,6 +1373,8 @@ static void io_task(void *arg)
       {
         break;
       }
+      last_tick_ms = msocket_monotonic_time_ms();
+      next_tick_ms = last_tick_ms + (uint64_t)TIMEOUT_STEP_MS;
     }
 #endif
     os_pollfd_t pfd;
@@ -1298,7 +1396,10 @@ static void io_task(void *arg)
     pfd.events = POLLIN;
     pfd.revents = 0;
 
-    int activity = do_poll(&pfd, 1, (int)TIMEOUT_STEP_MS);
+    uint64_t now_ms = msocket_monotonic_time_ms();
+    int poll_timeout_ms = (now_ms < next_tick_ms) ? (int)(next_tick_ms - now_ms) : 0;
+
+    int activity = do_poll(&pfd, 1, poll_timeout_ms);
     if (activity > 0)
     {
       if ((pfd.revents & POLLNVAL) != 0)
@@ -1321,27 +1422,27 @@ static void io_task(void *arg)
             break;
           }
         }
+        last_tick_ms = msocket_monotonic_time_ms();
+        next_tick_ms = last_tick_ms + (uint64_t)TIMEOUT_STEP_MS;
       }
     }
-    else if (activity == 0)
+    else if (activity == 0 || OS_SOCKET_ERRNO_IS_INTR())
     {
-      msocket_state_t state;
-      msocket_os_mutex_lock(self->os);
-      state = self->state;
-      msocket_os_mutex_unlock(self->os);
-
-      if (state == MSOCKET_STATE_CLOSING)
+      if (msocket_state(self) == MSOCKET_STATE_CLOSING)
       {
         break;
       }
-      msocket_common_on_timeout(self);
+      now_ms = msocket_monotonic_time_ms();
+      if (now_ms >= next_tick_ms)
+      {
+        uint32_t elapsed_ms = (uint32_t)(now_ms - last_tick_ms);
+        last_tick_ms = now_ms;
+        next_tick_ms = now_ms + (uint64_t)TIMEOUT_STEP_MS;
+        msocket_common_on_timeout_elapsed(self, elapsed_ms);
+      }
     }
     else
     {
-      if (OS_SOCKET_ERRNO_IS_INTR())
-      {
-        continue;
-      }
       break;
     }
   }

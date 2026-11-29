@@ -43,6 +43,8 @@ typedef ULONG os_nfds_t;
 # define OS_SOCKOPT_CAST(ptr) ((const char *)(ptr))
 # define OS_SOCK_LEN_T int
 # define OS_SOCKET_ERRNO_IS_INTR() (WSAGetLastError() == WSAEINTR)
+# define OS_SOCKET_GET_LAST_ERROR() WSAGetLastError()
+# define OS_SOCKET_SET_LAST_ERROR(err) WSASetLastError(err)
 # define OS_POLL(fds, nfds, timeout_ms) WSAPoll((fds), (nfds), (timeout_ms))
 
 /* Mutex */
@@ -102,6 +104,8 @@ typedef nfds_t os_nfds_t;
 # define OS_SOCKOPT_CAST(ptr) ((const void *)(ptr))
 # define OS_SOCK_LEN_T socklen_t
 # define OS_SOCKET_ERRNO_IS_INTR() (errno == EINTR)
+# define OS_SOCKET_GET_LAST_ERROR() (errno)
+# define OS_SOCKET_SET_LAST_ERROR(err) (errno = (err))
 # define OS_POLL(fds, nfds, timeout_ms) poll((fds), (nfds), (timeout_ms))
 
 /* Mutex */
@@ -184,6 +188,7 @@ void msocket_sem_post(msocket_sem_t *sem);
 int8_t msocket_sem_test(msocket_sem_t *sem); /* returns 1 if decremented, 0 if would block, -1 on error */
 
 static inline void msocket_sleep_ms(uint32_t ms) { SLEEP_MS(ms); }
+uint64_t msocket_monotonic_time_ms(void);
 
 //////////////////////////////////////////////////////////////////////////////
 // PLATFORM SOCKET API
@@ -216,12 +221,15 @@ void msocket_common_on_udp_msg(
   msocket_t *self, const char *addr, uint16_t port, const uint8_t *data_buf, uint32_t data_len);
 void msocket_common_on_timeout(msocket_t *self);
 void msocket_common_reset(msocket_t *self);
+bool msocket_accept_error_is_backoff_recoverable(int err);
 
 #ifdef MSOCKET_UNIT_TEST
 typedef int (*msocket_test_poll_hook_t)(os_pollfd_t *fds, os_nfds_t nfds, int timeout_ms);
 typedef int (*msocket_test_recv_hook_t)(os_socket_t fd, char *buf, int len, int flags);
+typedef os_socket_t (*msocket_test_accept_hook_t)(os_socket_t fd, struct sockaddr *addr, OS_SOCK_LEN_T *addrlen);
 void msocket_test_set_poll_hook(msocket_test_poll_hook_t hook);
 void msocket_test_set_recv_hook(msocket_test_recv_hook_t hook);
+void msocket_test_set_accept_hook(msocket_test_accept_hook_t hook);
 #endif
 
 #endif /* MSOCKET_INTERNAL_H */

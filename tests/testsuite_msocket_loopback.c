@@ -964,6 +964,108 @@ static void test_tls_handshake_failure_triggers_disconnect_once(CuTest *tc)
 }
 #endif
 
+static int m_storm_eintr_calls = 0;
+
+static int test_poll_eintr_storm_hook(os_pollfd_t *fds, os_nfds_t nfds, int timeout_ms)
+{
+  bool is_target = false;
+  MUTEX_LOCK(m_fault_lock);
+  if (nfds == 1 && fds[0].fd == m_fault_target_fd)
+  {
+    is_target = true;
+    m_storm_eintr_calls++;
+  }
+  MUTEX_UNLOCK(m_fault_lock);
+  if (is_target)
+  {
+    /* Simulate a signal arriving every 10ms (faster than the 50ms poll step). */
+    msocket_sleep_ms(10u);
+#ifdef _WIN32
+    WSASetLastError(WSAEINTR);
+#else
+    errno = EINTR;
+#endif
+    return -1;
+  }
+  return OS_POLL(fds, nfds, timeout_ms);
+}
+
+static void test_poll_sustained_eintr_inactivity_accounting_and_prompt_shutdown(CuTest *tc)
+{
+  const uint16_t port = 19925u;
+  MUTEX_INIT(m_fault_lock);
+  batch2_ctx_t ctx;
+  batch2_ctx_init(&ctx);
+
+  msocket_t *srv = msocket_new(MSOCKET_ADDR_INET);
+  CuAssertPtrNotNull(tc, srv);
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_listen(srv, MSOCKET_MODE_STREAM, port, "127.0.0.1"));
+
+  msocket_t *cli = msocket_new(MSOCKET_ADDR_INET);
+  CuAssertPtrNotNull(tc, cli);
+  msocket_handler_t cli_handler;
+  memset(&cli_handler, 0, sizeof(cli_handler));
+  msocket_set_handler(cli, &cli_handler, NULL);
+
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_connect(cli, "127.0.0.1", port));
+  msocket_t *peer = msocket_accept(srv, NULL);
+  CuAssertPtrNotNull(tc, peer);
+
+  MUTEX_LOCK(m_fault_lock);
+  m_fault_target_fd = peer->os->tcp_sockfd;
+  m_storm_eintr_calls = 0;
+  MUTEX_UNLOCK(m_fault_lock);
+  msocket_test_set_poll_hook(test_poll_eintr_storm_hook);
+
+  msocket_handler_t peer_handler;
+  memset(&peer_handler, 0, sizeof(peer_handler));
+  peer_handler.stream_inactivity = batch2_on_inactivity;
+  peer_handler.stream_disconnected = batch2_on_disconnected;
+  msocket_set_handler(peer, &peer_handler, &ctx);
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_start_io(peer));
+
+  /* Wait up to 1500ms: even with 10ms EINTR interruptions, deadline-based accounting must
+   * still trigger stream_inactivity once ~1000ms of monotonic time has elapsed. */
+  int inactivity_hits = 0;
+  for (int i = 0; i < 75; i++)
+  {
+    MUTEX_LOCK(ctx.lock);
+    inactivity_hits = ctx.inactivity_count;
+    MUTEX_UNLOCK(ctx.lock);
+    if (inactivity_hits > 0)
+    {
+      break;
+    }
+    msocket_sleep_ms(20u);
+  }
+  CuAssertTrue(tc, inactivity_hits >= 1);
+
+  MUTEX_LOCK(m_fault_lock);
+  int const eintr_calls = m_storm_eintr_calls;
+  MUTEX_UNLOCK(m_fault_lock);
+  CuAssertTrue(tc, eintr_calls >= 20);
+
+  /* Shutdown must still finish promptly under sustained EINTR without firing stream_disconnected. */
+  uint64_t const close_start = msocket_monotonic_time_ms();
+  msocket_close(peer);
+  uint64_t const close_elapsed = msocket_monotonic_time_ms() - close_start;
+  msocket_test_set_poll_hook(NULL);
+  CuAssertTrue(tc, close_elapsed < 200u);
+
+  MUTEX_LOCK(ctx.lock);
+  int const disconnects = ctx.disconnect_count;
+  MUTEX_UNLOCK(ctx.lock);
+  CuAssertIntEquals(tc, 0, disconnects);
+
+  msocket_delete(peer);
+  msocket_close(cli);
+  msocket_delete(cli);
+  msocket_close(srv);
+  msocket_delete(srv);
+  batch2_ctx_destroy(&ctx);
+  MUTEX_DESTROY(m_fault_lock);
+}
+
 CuSuite *testsuite_msocket_loopback(void)
 {
   CuSuite *suite = CuSuiteNew();
@@ -976,6 +1078,7 @@ CuSuite *testsuite_msocket_loopback(void)
   SUITE_ADD_TEST(suite, test_poll_error_in_io_task_triggers_disconnect_once);
   SUITE_ADD_TEST(suite, test_recv_eintr_retries_without_disconnect);
   SUITE_ADD_TEST(suite, test_receive_resets_inactivity_timer);
+  SUITE_ADD_TEST(suite, test_poll_sustained_eintr_inactivity_accounting_and_prompt_shutdown);
 #if defined(MSOCKET_ENABLE_TLS)
   SUITE_ADD_TEST(suite, test_tls_handshake_failure_triggers_disconnect_once);
 #endif

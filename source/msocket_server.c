@@ -17,9 +17,14 @@
 #include "msocket_tls.h"
 #include "msocket_tls_internal.h"
 #include <assert.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#define ACCEPT_BACKOFF_MIN_MS 50u
+#define ACCEPT_BACKOFF_MAX_MS 500u
+#define ACCEPT_BACKOFF_STEP_MS 50u
 
 
 //////////////////////////////////////////////////////////////////////////////
@@ -367,13 +372,53 @@ static void accept_task(void *arg)
     return;
   }
 
+  uint32_t backoff_ms = 0u;
+
   while (1)
   {
     msocket_t *child = msocket_accept(self->accept_socket, NULL);
     if (child == NULL)
     {
+      int const accept_err = OS_SOCKET_GET_LAST_ERROR();
+      MUTEX_LOCK(self->os->mutex);
+      bool const stopping = (self->cleanup_stop != 0u);
+      MUTEX_UNLOCK(self->os->mutex);
+
+      if (stopping || (msocket_state(self->accept_socket) != MSOCKET_STATE_LISTENING))
+      {
+        break;
+      }
+
+      if (msocket_accept_error_is_backoff_recoverable(accept_err))
+      {
+        backoff_ms = (backoff_ms == 0u) ? ACCEPT_BACKOFF_MIN_MS : (backoff_ms * 2u);
+        if (backoff_ms > ACCEPT_BACKOFF_MAX_MS)
+        {
+          backoff_ms = ACCEPT_BACKOFF_MAX_MS;
+        }
+        uint32_t slept_ms = 0u;
+        while (slept_ms < backoff_ms)
+        {
+          MUTEX_LOCK(self->os->mutex);
+          bool const stop_now = (self->cleanup_stop != 0u);
+          MUTEX_UNLOCK(self->os->mutex);
+          if (stop_now || (msocket_state(self->accept_socket) != MSOCKET_STATE_LISTENING))
+          {
+            break;
+          }
+          uint32_t const step =
+            ((backoff_ms - slept_ms) < ACCEPT_BACKOFF_STEP_MS) ? (backoff_ms - slept_ms) : ACCEPT_BACKOFF_STEP_MS;
+          msocket_sleep_ms(step);
+          slept_ms += step;
+        }
+        continue;
+      }
+
+      fprintf(stderr, "[MSOCKET_SERVER] Fatal accept error (%d), stopping listener\n", accept_err);
       break;
     }
+
+    backoff_ms = 0u;
 #if defined(MSOCKET_ENABLE_TLS)
     if (self->tls_server != NULL)
     {
