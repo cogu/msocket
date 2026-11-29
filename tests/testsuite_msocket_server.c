@@ -1106,6 +1106,49 @@ static void test_msocket_server_start_uses_addr_for_tcp_when_udp_disabled(CuTest
   msocket_sem_delete(cap.sem);
 }
 
+static void test_msocket_server_max_rx_buffer_size_setting(CuTest *tc)
+{
+  msocket_server_t *srv = msocket_server_new(MSOCKET_ADDR_INET, NULL);
+  CuAssertPtrNotNull(tc, srv);
+  CuAssertIntEquals(tc, 0, (int)msocket_server_get_max_rx_buffer_size(srv));
+  msocket_server_set_max_rx_buffer_size(srv, 4096u);
+  CuAssertIntEquals(tc, 4096, (int)msocket_server_get_max_rx_buffer_size(srv));
+  msocket_server_delete(srv);
+}
+
+#ifndef _WIN32
+static void test_unix_path_length_validation_and_safe_unlink(CuTest *tc)
+{
+  char oversized[128];
+  memset(oversized, 'a', sizeof(oversized) - 1u);
+  oversized[0] = '/';
+  oversized[sizeof(oversized) - 1u] = '\0';
+
+  msocket_t *sock = msocket_new(MSOCKET_ADDR_UNIX);
+  CuAssertPtrNotNull(tc, sock);
+  msocket_handler_t handler;
+  memset(&handler, 0, sizeof(handler));
+  msocket_set_handler(sock, &handler, NULL);
+
+  CuAssertIntEquals(tc, MSOCKET_INVALID_ARGUMENT_ERROR, msocket_unix_listen(sock, oversized));
+  CuAssertIntEquals(tc, MSOCKET_INVALID_ARGUMENT_ERROR, msocket_unix_connect(sock, oversized));
+
+  /* Empty abstract name ("\0\0") must be rejected */
+  char empty_abstract[2] = {'\0', '\0'};
+  CuAssertIntEquals(tc, MSOCKET_INVALID_ARGUMENT_ERROR, msocket_unix_listen(sock, empty_abstract));
+  CuAssertIntEquals(tc, MSOCKET_INVALID_ARGUMENT_ERROR, msocket_unix_connect(sock, empty_abstract));
+  msocket_delete(sock);
+
+  /* Failed UNIX bind must leave unix_path_bound == false so destroy does not unlink */
+  msocket_server_t *srv = msocket_server_new(MSOCKET_ADDR_UNIX, NULL);
+  CuAssertPtrNotNull(tc, srv);
+  msocket_server_unix_start(srv, "/nonexistent_dir_msocket_test/socket.sock");
+  CuAssertPtrEquals(tc, NULL, srv->accept_socket);
+  CuAssertTrue(tc, !srv->unix_path_bound);
+  msocket_server_delete(srv);
+}
+#endif
+
 CuSuite *testsuite_msocket_server(void)
 {
   CuSuite *suite = CuSuiteNew();
@@ -1121,9 +1164,11 @@ CuSuite *testsuite_msocket_server(void)
   SUITE_ADD_TEST(suite, test_msocket_server_accept_persistent_eperm_backs_off_and_shuts_down_promptly);
   SUITE_ADD_TEST(suite, test_msocket_server_tcp_bind_address_and_options);
   SUITE_ADD_TEST(suite, test_msocket_server_start_uses_addr_for_tcp_when_udp_disabled);
+  SUITE_ADD_TEST(suite, test_msocket_server_max_rx_buffer_size_setting);
 #ifndef _WIN32
   SUITE_ADD_TEST(suite, test_msocket_server_unix_start_fd);
   SUITE_ADD_TEST(suite, test_msocket_unix_peer_credentials);
+  SUITE_ADD_TEST(suite, test_unix_path_length_validation_and_safe_unlink);
 #endif
   return suite;
 }

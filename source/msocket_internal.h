@@ -216,6 +216,7 @@ msocket_error_t msocket_os_vsock_connect(msocket_t *self, uint32_t cid, uint32_t
 msocket_error_t msocket_os_apply_tcp_nodelay(os_socket_t sockfd, bool enable);
 msocket_error_t msocket_os_apply_tcp_keepalive(os_socket_t sockfd, const msocket_tcp_keepalive_t *config);
 void msocket_os_set_cloexec(os_socket_t fd);
+bool msocket_os_set_nonblocking(os_socket_t fd, bool nonblocking);
 
 //////////////////////////////////////////////////////////////////////////////
 // COMMON CALLBACKS FROM PLATFORM

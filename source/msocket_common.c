@@ -50,6 +50,9 @@ static os_socket_t do_accept(os_socket_t fd, struct sockaddr *addr, OS_SOCK_LEN_
 static bool accept_error_is_immediate_retry(int err);
 static bool is_tcp_address_family(uint8_t address_family);
 static void apply_tcp_socket_options(os_socket_t sockfd, bool tcp_nodelay, const msocket_tcp_keepalive_t *keepalive);
+static int connect_with_timeout(
+  os_socket_t sockfd, const struct sockaddr *addr, OS_SOCK_LEN_T addrlen, uint32_t timeout_ms);
+static bool prepare_rx_read_window(msocket_t *self, uint8_t **buf_out, uint32_t *read_len_out);
 static void msocket_timeout_reset(msocket_t *self);
 static void msocket_common_on_timeout_elapsed(msocket_t *self, uint32_t elapsed_ms);
 static void destroy_or_delete_child(msocket_t *child, bool placement_new);
@@ -154,6 +157,8 @@ msocket_error_t msocket_create(msocket_t *self, uint8_t address_family)
   self->state = MSOCKET_STATE_NONE;
   self->tcp_nodelay = true;
   memset(&self->tcp_keepalive, 0, sizeof(self->tcp_keepalive));
+  self->max_rx_buffer_size = 0u;
+  self->connect_timeout_ms = 0u;
   self->tls = NULL;
 
   msocket_timeout_reset(self);
@@ -334,6 +339,50 @@ msocket_error_t msocket_get_tcp_keepalive(const msocket_t *self, msocket_tcp_kee
   *config = self->tcp_keepalive;
   msocket_os_mutex_unlock(self->os);
   return MSOCKET_NO_ERROR;
+}
+
+void msocket_set_max_rx_buffer_size(msocket_t *self, uint32_t max_bytes)
+{
+  if ((self != NULL) && (self->os != NULL))
+  {
+    msocket_os_mutex_lock(self->os);
+    self->max_rx_buffer_size = max_bytes;
+    msocket_os_mutex_unlock(self->os);
+  }
+}
+
+uint32_t msocket_get_max_rx_buffer_size(const msocket_t *self)
+{
+  if ((self == NULL) || (self->os == NULL))
+  {
+    return 0u;
+  }
+  msocket_os_mutex_lock(self->os);
+  uint32_t val = self->max_rx_buffer_size;
+  msocket_os_mutex_unlock(self->os);
+  return val;
+}
+
+void msocket_set_connect_timeout_ms(msocket_t *self, uint32_t timeout_ms)
+{
+  if ((self != NULL) && (self->os != NULL))
+  {
+    msocket_os_mutex_lock(self->os);
+    self->connect_timeout_ms = timeout_ms;
+    msocket_os_mutex_unlock(self->os);
+  }
+}
+
+uint32_t msocket_get_connect_timeout_ms(const msocket_t *self)
+{
+  if ((self == NULL) || (self->os == NULL))
+  {
+    return 0u;
+  }
+  msocket_os_mutex_lock(self->os);
+  uint32_t val = self->connect_timeout_ms;
+  msocket_os_mutex_unlock(self->os);
+  return val;
 }
 
 msocket_error_t msocket_listen(msocket_t *self, uint8_t mode, uint16_t port, const char *addr)
@@ -761,7 +810,9 @@ msocket_t *msocket_accept(msocket_t *self, msocket_t *child)
     return NULL;
   }
 
+  uint32_t const inherited_max_rx = msocket_get_max_rx_buffer_size(self);
   msocket_os_mutex_lock(child->os);
+  child->max_rx_buffer_size = inherited_max_rx;
   child->state = MSOCKET_STATE_ESTABLISHED;
   child->socket_mode = MSOCKET_MODE_STREAM;
   msocket_os_mutex_unlock(child->os);
@@ -821,6 +872,7 @@ msocket_error_t msocket_connect(msocket_t *self, const char *addr, uint16_t port
 
   os_socket_t sockfd;
   int rc;
+  uint32_t const connect_timeout_ms = msocket_get_connect_timeout_ms(self);
 
   if (self->address_family == MSOCKET_ADDR_INET6)
   {
@@ -838,7 +890,7 @@ msocket_error_t msocket_connect(msocket_t *self, const char *addr, uint16_t port
     {
       return MSOCKET_SOCKET_ERROR;
     }
-    rc = connect(sockfd, (struct sockaddr *)&saddr6, sizeof(saddr6));
+    rc = connect_with_timeout(sockfd, (struct sockaddr *)&saddr6, (OS_SOCK_LEN_T)sizeof(saddr6), connect_timeout_ms);
   }
   else
   {
@@ -856,7 +908,7 @@ msocket_error_t msocket_connect(msocket_t *self, const char *addr, uint16_t port
     {
       return MSOCKET_SOCKET_ERROR;
     }
-    rc = connect(sockfd, (struct sockaddr *)&saddr, sizeof(saddr));
+    rc = connect_with_timeout(sockfd, (struct sockaddr *)&saddr, (OS_SOCK_LEN_T)sizeof(saddr), connect_timeout_ms);
   }
 
   if (rc < 0)
@@ -874,6 +926,7 @@ msocket_error_t msocket_connect(msocket_t *self, const char *addr, uint16_t port
   msocket_os_mutex_unlock(self->os);
   apply_tcp_socket_options(sockfd, tcp_nodelay, &tcp_keepalive);
   strncpy(self->stream_info.addr, addr, MSOCKET_ADDRSTRLEN - 1);
+  self->stream_info.addr[MSOCKET_ADDRSTRLEN - 1] = '\0';
   self->stream_info.port = port;
   self->os->tcp_sockfd = sockfd;
   self->socket_mode |= MSOCKET_MODE_STREAM;
@@ -1188,6 +1241,12 @@ msocket_error_t msocket_common_process_stream_data(msocket_t *self)
     {
       if (msg_size_hint > 0u)
       {
+        uint32_t const max_rx = msocket_get_max_rx_buffer_size(self);
+        if ((max_rx > 0u) && (msg_size_hint > max_rx))
+        {
+          msocket_common_on_disconnected(self);
+          return MSOCKET_MEM_ERROR;
+        }
         adt_error_t err = adt_streambuffer_reserve(&self->stream_rx_buf, msg_size_hint);
         if (err != ADT_NO_ERROR)
         {
@@ -1197,7 +1256,11 @@ msocket_error_t msocket_common_process_stream_data(msocket_t *self)
       }
       break;
     }
-    assert(consumed_bytes <= cur_len);
+    if (consumed_bytes > cur_len)
+    {
+      msocket_common_on_disconnected(self);
+      return MSOCKET_INVALID_ARGUMENT_ERROR;
+    }
     adt_streambuffer_read_commit(&self->stream_rx_buf, consumed_bytes);
   }
 
@@ -1218,6 +1281,13 @@ msocket_error_t msocket_common_on_data(msocket_t *self, const uint8_t *data_buf,
 
   if (data_buf != NULL && data_len > 0u)
   {
+    uint32_t const max_rx = msocket_get_max_rx_buffer_size(self);
+    uint32_t const buffered = adt_streambuffer_size(&self->stream_rx_buf);
+    if ((max_rx > 0u) && ((data_len > max_rx) || (buffered > (max_rx - data_len))))
+    {
+      msocket_common_on_disconnected(self);
+      return MSOCKET_MEM_ERROR;
+    }
     uint32_t avail_bytes = 0u;
     uint8_t *dest = adt_streambuffer_write_begin(&self->stream_rx_buf, data_len, &avail_bytes);
     if (dest == NULL)
@@ -1412,6 +1482,136 @@ static void apply_tcp_socket_options(os_socket_t sockfd, bool tcp_nodelay, const
   }
 }
 
+static int connect_with_timeout(
+  os_socket_t sockfd, const struct sockaddr *addr, OS_SOCK_LEN_T addrlen, uint32_t timeout_ms)
+{
+  if (timeout_ms == 0u)
+  {
+    return connect(sockfd, addr, addrlen);
+  }
+  if (!msocket_os_set_nonblocking(sockfd, true))
+  {
+    return -1;
+  }
+
+  int rc = connect(sockfd, addr, addrlen);
+  if (rc == 0)
+  {
+    return msocket_os_set_nonblocking(sockfd, false) ? 0 : -1;
+  }
+
+  int const err = OS_SOCKET_GET_LAST_ERROR();
+#ifdef _WIN32
+  bool const in_progress = (err == WSAEWOULDBLOCK) || (err == WSAEINPROGRESS);
+#else
+  bool const in_progress = (err == EINPROGRESS);
+#endif
+  if (!in_progress)
+  {
+    (void)msocket_os_set_nonblocking(sockfd, false);
+    OS_SOCKET_SET_LAST_ERROR(err);
+    return -1;
+  }
+
+  uint64_t const deadline_ms = msocket_monotonic_time_ms() + (uint64_t)timeout_ms;
+  while (1)
+  {
+    uint64_t const now_ms = msocket_monotonic_time_ms();
+    if (now_ms >= deadline_ms)
+    {
+      (void)msocket_os_set_nonblocking(sockfd, false);
+#ifdef _WIN32
+      OS_SOCKET_SET_LAST_ERROR(WSAETIMEDOUT);
+#else
+      OS_SOCKET_SET_LAST_ERROR(ETIMEDOUT);
+#endif
+      return -1;
+    }
+
+    uint64_t const rem_ms = deadline_ms - now_ms;
+    int const wait_ms = (rem_ms > (uint64_t)INT_MAX) ? INT_MAX : (int)rem_ms;
+    os_pollfd_t pfd;
+    pfd.fd = sockfd;
+    pfd.events = POLLOUT;
+    pfd.revents = 0;
+    int prc = OS_POLL(&pfd, 1, wait_ms);
+    if (prc < 0)
+    {
+      if (OS_SOCKET_ERRNO_IS_INTR())
+      {
+        continue;
+      }
+      int const poll_err = OS_SOCKET_GET_LAST_ERROR();
+      (void)msocket_os_set_nonblocking(sockfd, false);
+      OS_SOCKET_SET_LAST_ERROR(poll_err);
+      return -1;
+    }
+    if (prc == 0)
+    {
+      (void)msocket_os_set_nonblocking(sockfd, false);
+#ifdef _WIN32
+      OS_SOCKET_SET_LAST_ERROR(WSAETIMEDOUT);
+#else
+      OS_SOCKET_SET_LAST_ERROR(ETIMEDOUT);
+#endif
+      return -1;
+    }
+
+    int so_err = 0;
+    OS_SOCK_LEN_T so_len = (OS_SOCK_LEN_T)sizeof(so_err);
+    if (getsockopt(sockfd, SOL_SOCKET, SO_ERROR, (char *)&so_err, &so_len) != 0)
+    {
+      int const opt_err = OS_SOCKET_GET_LAST_ERROR();
+      (void)msocket_os_set_nonblocking(sockfd, false);
+      OS_SOCKET_SET_LAST_ERROR(opt_err);
+      return -1;
+    }
+    if (so_err != 0)
+    {
+      (void)msocket_os_set_nonblocking(sockfd, false);
+      OS_SOCKET_SET_LAST_ERROR(so_err);
+      return -1;
+    }
+
+    return msocket_os_set_nonblocking(sockfd, false) ? 0 : -1;
+  }
+}
+
+static bool prepare_rx_read_window(msocket_t *self, uint8_t **buf_out, uint32_t *read_len_out)
+{
+  uint32_t const max_rx = msocket_get_max_rx_buffer_size(self);
+  uint32_t req_bytes = (uint32_t)MSG_BUF_SIZE;
+  uint32_t remaining_cap = 0u;
+
+  if (max_rx > 0u)
+  {
+    uint32_t const buffered = adt_streambuffer_size(&self->stream_rx_buf);
+    if (buffered >= max_rx)
+    {
+      return false;
+    }
+    remaining_cap = max_rx - buffered;
+    if (remaining_cap < req_bytes)
+    {
+      req_bytes = remaining_cap;
+    }
+  }
+
+  uint32_t avail_bytes = 0u;
+  uint8_t *buf = adt_streambuffer_write_begin(&self->stream_rx_buf, req_bytes, &avail_bytes);
+  if (buf == NULL || avail_bytes == 0u)
+  {
+    return false;
+  }
+  if ((max_rx > 0u) && (avail_bytes > remaining_cap))
+  {
+    avail_bytes = remaining_cap;
+  }
+  *buf_out = buf;
+  *read_len_out = avail_bytes;
+  return true;
+}
+
 static void destroy_or_delete_child(msocket_t *child, bool placement_new)
 {
   if (child != NULL)
@@ -1476,9 +1676,9 @@ static bool io_read_dgram(msocket_t *self)
 
 static bool io_read_stream(msocket_t *self)
 {
-  uint32_t avail_bytes = 0u;
-  uint8_t *buf = adt_streambuffer_write_begin(&self->stream_rx_buf, MSG_BUF_SIZE, &avail_bytes);
-  if (buf == NULL)
+  uint8_t *buf = NULL;
+  uint32_t read_len = 0u;
+  if (!prepare_rx_read_window(self, &buf, &read_len))
   {
     return false;
   }
@@ -1486,7 +1686,7 @@ static bool io_read_stream(msocket_t *self)
 #if defined(MSOCKET_ENABLE_TLS)
   if (self->tls != NULL)
   {
-    rc = msocket_tls_read(self->tls, buf, avail_bytes);
+    rc = msocket_tls_read(self->tls, buf, read_len);
     if (rc == MSOCKET_TLS_READ_WANT_READ)
     {
       return true;
@@ -1495,7 +1695,7 @@ static bool io_read_stream(msocket_t *self)
   else
 #endif
   {
-    rc = do_recv(self->os->tcp_sockfd, (char *)buf, (int)avail_bytes, 0);
+    rc = do_recv(self->os->tcp_sockfd, (char *)buf, (int)read_len, 0);
     if ((rc < 0) && OS_SOCKET_ERRNO_IS_INTR())
     {
       return true;
@@ -1521,12 +1721,11 @@ static bool io_read_stream(msocket_t *self)
 #if defined(MSOCKET_ENABLE_TLS)
     while (self->tls != NULL && msocket_tls_has_pending(self->tls))
     {
-      buf = adt_streambuffer_write_begin(&self->stream_rx_buf, MSG_BUF_SIZE, &avail_bytes);
-      if (buf == NULL)
+      if (!prepare_rx_read_window(self, &buf, &read_len))
       {
         return false;
       }
-      rc = msocket_tls_read(self->tls, buf, avail_bytes);
+      rc = msocket_tls_read(self->tls, buf, read_len);
       if (rc == MSOCKET_TLS_READ_WANT_READ)
       {
         return true;
@@ -2025,6 +2224,7 @@ msocket_error_t msocket_connect_tls(
 
   os_socket_t sockfd;
   int rc;
+  uint32_t const connect_timeout_ms = msocket_get_connect_timeout_ms(self);
 
   if (self->address_family == MSOCKET_ADDR_INET6)
   {
@@ -2044,7 +2244,7 @@ msocket_error_t msocket_connect_tls(
       msocket_tls_client_delete(cli);
       return MSOCKET_SOCKET_ERROR;
     }
-    rc = connect(sockfd, (struct sockaddr *)&saddr6, sizeof(saddr6));
+    rc = connect_with_timeout(sockfd, (struct sockaddr *)&saddr6, (OS_SOCK_LEN_T)sizeof(saddr6), connect_timeout_ms);
   }
   else
   {
@@ -2064,7 +2264,7 @@ msocket_error_t msocket_connect_tls(
       msocket_tls_client_delete(cli);
       return MSOCKET_SOCKET_ERROR;
     }
-    rc = connect(sockfd, (struct sockaddr *)&saddr, sizeof(saddr));
+    rc = connect_with_timeout(sockfd, (struct sockaddr *)&saddr, (OS_SOCK_LEN_T)sizeof(saddr), connect_timeout_ms);
   }
 
   if (rc < 0)
@@ -2083,6 +2283,7 @@ msocket_error_t msocket_connect_tls(
   msocket_os_mutex_unlock(self->os);
   apply_tcp_socket_options(sockfd, tcp_nodelay, &tcp_keepalive);
   strncpy(self->stream_info.addr, addr, MSOCKET_ADDRSTRLEN - 1);
+  self->stream_info.addr[MSOCKET_ADDRSTRLEN - 1] = '\0';
   self->stream_info.port = port;
   self->os->tcp_sockfd = sockfd;
   self->socket_mode |= MSOCKET_MODE_STREAM;

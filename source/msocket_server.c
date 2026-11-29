@@ -49,6 +49,7 @@ void msocket_server_create(msocket_server_t *self, uint8_t address_family, void 
     self->tcp_addr = NULL;
     self->udp_addr = NULL;
     self->socket_path = NULL;
+    self->unix_path_bound = false;
     self->unix_fd = -1;
     self->vsock_cid = 0u;
     self->vsock_port = 0u;
@@ -59,6 +60,7 @@ void msocket_server_create(msocket_server_t *self, uint8_t address_family, void 
     self->address_family = address_family;
     self->tcp_nodelay = true;
     memset(&self->tcp_keepalive, 0, sizeof(self->tcp_keepalive));
+    self->max_rx_buffer_size = 0u;
     self->destructor = (destructor != NULL) ? destructor : msocket_vdelete;
     self->tls_server = NULL;
 
@@ -120,13 +122,14 @@ void msocket_server_destroy(msocket_server_t *self)
     if (self->socket_path != NULL)
     {
 #ifndef _WIN32
-      if (*self->socket_path != '\0')
+      if (self->unix_path_bound && (*self->socket_path != '\0'))
       {
         unlink(self->socket_path);
       }
 #endif
       free(self->socket_path);
       self->socket_path = NULL;
+      self->unix_path_bound = false;
     }
     self->unix_fd = -1;
 
@@ -297,6 +300,32 @@ msocket_error_t msocket_server_get_tcp_keepalive(const msocket_server_t *self, m
   return MSOCKET_NO_ERROR;
 }
 
+void msocket_server_set_max_rx_buffer_size(msocket_server_t *self, uint32_t max_bytes)
+{
+  if ((self != NULL) && (self->os != NULL))
+  {
+    MUTEX_LOCK(self->os->mutex);
+    self->max_rx_buffer_size = max_bytes;
+    if (self->accept_socket != NULL)
+    {
+      msocket_set_max_rx_buffer_size(self->accept_socket, max_bytes);
+    }
+    MUTEX_UNLOCK(self->os->mutex);
+  }
+}
+
+uint32_t msocket_server_get_max_rx_buffer_size(const msocket_server_t *self)
+{
+  if ((self == NULL) || (self->os == NULL))
+  {
+    return 0u;
+  }
+  MUTEX_LOCK(self->os->mutex);
+  uint32_t val = self->max_rx_buffer_size;
+  MUTEX_UNLOCK(self->os->mutex);
+  return val;
+}
+
 void msocket_server_start(msocket_server_t *self, const char *udp_addr, uint16_t udp_port, uint16_t tcp_port)
 {
   if (self != NULL)
@@ -357,12 +386,19 @@ void msocket_server_unix_start(msocket_server_t *self, const char *socket_path)
     self->tcp_port = 0u;
     self->udp_port = 0u;
     self->unix_fd = -1;
+    self->unix_path_bound = false;
     size_t len = (*socket_path == '\0') ? (strlen(socket_path + 1) + 2u) : (strlen(socket_path) + 1u);
-    self->socket_path = (char *)malloc(len);
+    char *copy = (char *)malloc(len);
+    if (copy == NULL)
+    {
+      return;
+    }
+    memcpy(copy, socket_path, len);
     if (self->socket_path != NULL)
     {
-      memcpy(self->socket_path, socket_path, len);
+      free(self->socket_path);
     }
+    self->socket_path = copy;
     (void)msocket_server_start_threads(self);
   }
 }
@@ -471,6 +507,8 @@ static msocket_error_t msocket_server_bind(msocket_server_t *self)
     return MSOCKET_MEM_ERROR;
   }
 
+  msocket_set_max_rx_buffer_size(self->accept_socket, self->max_rx_buffer_size);
+
   if (is_tcp_server_family(self->address_family))
   {
     (void)msocket_set_tcp_nodelay(self->accept_socket, self->tcp_nodelay);
@@ -515,6 +553,7 @@ static msocket_error_t msocket_server_bind(msocket_server_t *self)
       self->accept_socket = NULL;
       return rc;
     }
+    self->unix_path_bound = true;
   }
 
   if (self->unix_fd >= 0)

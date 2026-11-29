@@ -185,6 +185,8 @@ typedef struct msocket_tag
   uint8_t address_family;
   bool tcp_nodelay;
   msocket_tcp_keepalive_t tcp_keepalive;
+  uint32_t max_rx_buffer_size;
+  uint32_t connect_timeout_ms;
   uint32_t inactivity_ms;
   uint32_t inactivity_call_ms;
   struct msocket_server_tag *server;
@@ -445,6 +447,45 @@ msocket_error_t msocket_set_tcp_keepalive(msocket_t *self, const msocket_tcp_kee
  * @return MSOCKET_NO_ERROR on success, or error code on failure.
  */
 msocket_error_t msocket_get_tcp_keepalive(const msocket_t *self, msocket_tcp_keepalive_t *config);
+
+/**
+ * Configures an optional upper bound (in bytes) on buffered unread stream RX data.
+ *
+ * Pass 0 (default) for unlimited buffering. When non-zero, receiving or reserving
+ * unread bytes beyond this cap closes and disconnects the stream cleanly.
+ * Accepted child sockets inherit this setting from their listening socket.
+ *
+ * @param self Pointer to msocket_t instance.
+ * @param max_bytes Maximum unread bytes permitted in stream_rx_buf (0 = unlimited).
+ */
+void msocket_set_max_rx_buffer_size(msocket_t *self, uint32_t max_bytes);
+
+/**
+ * Returns the configured maximum stream RX buffer size in bytes (0 = unlimited).
+ *
+ * @param self Pointer to msocket_t instance.
+ * @return Configured maximum RX buffer size, or 0 if unlimited.
+ */
+uint32_t msocket_get_max_rx_buffer_size(const msocket_t *self);
+
+/**
+ * Configures an optional timeout (in milliseconds) for outgoing TCP connect() calls.
+ *
+ * Pass 0 (default) to use the OS default blocking connect timeout.
+ * Applies to subsequent msocket_connect() and msocket_connect_tls() calls.
+ *
+ * @param self Pointer to msocket_t instance.
+ * @param timeout_ms Maximum time in milliseconds to wait for TCP connect (0 = OS default).
+ */
+void msocket_set_connect_timeout_ms(msocket_t *self, uint32_t timeout_ms);
+
+/**
+ * Returns the configured TCP connect timeout in milliseconds (0 = OS default).
+ *
+ * @param self Pointer to msocket_t instance.
+ * @return Configured connect timeout in milliseconds.
+ */
+uint32_t msocket_get_connect_timeout_ms(const msocket_t *self);
 
 /**
  * Returns the current state of the socket (e.g. MSOCKET_STATE_ESTABLISHED, MSOCKET_STATE_CLOSING).

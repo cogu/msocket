@@ -184,9 +184,9 @@ msocket_error_t msocket_os_unix_listen(msocket_t *self, const char *socket_path)
   if (*socket_path == '\0')
   {
     size_t name_len = strlen(socket_path + 1);
-    if (name_len > (sizeof(saddr.sun_path) - 1u))
+    if ((name_len == 0u) || (name_len > (sizeof(saddr.sun_path) - 1u)))
     {
-      name_len = sizeof(saddr.sun_path) - 1u;
+      return MSOCKET_INVALID_ARGUMENT_ERROR;
     }
     saddr.sun_path[0] = '\0';
     memcpy(saddr.sun_path + 1, socket_path + 1, name_len);
@@ -194,7 +194,12 @@ msocket_error_t msocket_os_unix_listen(msocket_t *self, const char *socket_path)
   }
   else
   {
-    strncpy(saddr.sun_path, socket_path, sizeof(saddr.sun_path) - 1);
+    size_t path_len = strlen(socket_path);
+    if (path_len >= sizeof(saddr.sun_path))
+    {
+      return MSOCKET_INVALID_ARGUMENT_ERROR;
+    }
+    memcpy(saddr.sun_path, socket_path, path_len + 1u);
     unlink(socket_path);
   }
 
@@ -241,22 +246,15 @@ msocket_error_t msocket_os_unix_listen_fd(msocket_t *self, int fd)
 msocket_error_t msocket_os_unix_connect(msocket_t *self, const char *socket_path)
 {
   struct sockaddr_un saddr;
-  int sockfd = socket(PF_LOCAL, SOCK_STREAM, 0);
-  if (sockfd < 0)
-  {
-    return MSOCKET_SOCKET_ERROR;
-  }
-  msocket_os_set_cloexec(sockfd);
-
   memset(&saddr, 0, sizeof(saddr));
   saddr.sun_family = AF_UNIX;
   socklen_t addr_len = (socklen_t)sizeof(saddr);
   if (*socket_path == '\0')
   {
     size_t name_len = strlen(socket_path + 1);
-    if (name_len > (sizeof(saddr.sun_path) - 1u))
+    if ((name_len == 0u) || (name_len > (sizeof(saddr.sun_path) - 1u)))
     {
-      name_len = sizeof(saddr.sun_path) - 1u;
+      return MSOCKET_INVALID_ARGUMENT_ERROR;
     }
     saddr.sun_path[0] = '\0';
     memcpy(saddr.sun_path + 1, socket_path + 1, name_len);
@@ -264,8 +262,20 @@ msocket_error_t msocket_os_unix_connect(msocket_t *self, const char *socket_path
   }
   else
   {
-    strncpy(saddr.sun_path, socket_path, sizeof(saddr.sun_path) - 1);
+    size_t path_len = strlen(socket_path);
+    if (path_len >= sizeof(saddr.sun_path))
+    {
+      return MSOCKET_INVALID_ARGUMENT_ERROR;
+    }
+    memcpy(saddr.sun_path, socket_path, path_len + 1u);
   }
+
+  int sockfd = socket(PF_LOCAL, SOCK_STREAM, 0);
+  if (sockfd < 0)
+  {
+    return MSOCKET_SOCKET_ERROR;
+  }
+  msocket_os_set_cloexec(sockfd);
 
   int rc = connect(sockfd, (struct sockaddr *)&saddr, addr_len);
   if (rc < 0)
@@ -275,6 +285,7 @@ msocket_error_t msocket_os_unix_connect(msocket_t *self, const char *socket_path
   }
 
   strncpy(self->stream_info.addr, socket_path, MSOCKET_ADDRSTRLEN - 1);
+  self->stream_info.addr[MSOCKET_ADDRSTRLEN - 1] = '\0';
   self->stream_info.port = 0;
   self->os->tcp_sockfd = sockfd;
   self->socket_mode |= MSOCKET_MODE_STREAM;
@@ -506,4 +517,19 @@ void msocket_os_set_cloexec(os_socket_t fd)
       (void)fcntl(fd, F_SETFD, flags | FD_CLOEXEC);
     }
   }
+}
+
+bool msocket_os_set_nonblocking(os_socket_t fd, bool nonblocking)
+{
+  if (OS_SOCKET_IS_INVALID(fd))
+  {
+    return false;
+  }
+  int flags = fcntl(fd, F_GETFL, 0);
+  if (flags < 0)
+  {
+    return false;
+  }
+  int next_flags = nonblocking ? (flags | O_NONBLOCK) : (flags & ~O_NONBLOCK);
+  return fcntl(fd, F_SETFL, next_flags) == 0;
 }

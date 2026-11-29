@@ -38,6 +38,7 @@ typedef struct msocket_server_tag
   char *tcp_addr;
   char *udp_addr;
   char *socket_path;
+  bool unix_path_bound;
   int unix_fd;
   uint32_t vsock_cid;
   uint32_t vsock_port;
@@ -46,6 +47,7 @@ typedef struct msocket_server_tag
   uint8_t address_family;
   bool tcp_nodelay;
   msocket_tcp_keepalive_t tcp_keepalive;
+  uint32_t max_rx_buffer_size;
   void *handler_arg;
   msocket_handler_t handler_table;
   void (*destructor)(void *arg);
@@ -174,6 +176,24 @@ msocket_error_t msocket_server_set_tcp_keepalive(msocket_server_t *self, const m
  * @return MSOCKET_NO_ERROR on success, or error code on failure.
  */
 msocket_error_t msocket_server_get_tcp_keepalive(const msocket_server_t *self, msocket_tcp_keepalive_t *config);
+
+/**
+ * Configures an optional upper bound (in bytes) on buffered unread RX data for accepted connections.
+ *
+ * Pass 0 (default) for unlimited buffering. Inherited by all accepted child sockets.
+ *
+ * @param self Pointer to msocket_server_t instance.
+ * @param max_bytes Maximum unread bytes permitted per connection (0 = unlimited).
+ */
+void msocket_server_set_max_rx_buffer_size(msocket_server_t *self, uint32_t max_bytes);
+
+/**
+ * Returns the configured maximum per-connection RX buffer size in bytes (0 = unlimited).
+ *
+ * @param self Pointer to msocket_server_t instance.
+ * @return Configured maximum RX buffer size, or 0 if unlimited.
+ */
+uint32_t msocket_server_get_max_rx_buffer_size(const msocket_server_t *self);
 
 /**
  * Binds listening sockets and starts the accept thread (and cleanup thread).

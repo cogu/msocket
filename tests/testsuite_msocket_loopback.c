@@ -1498,6 +1498,177 @@ static void test_sockets_have_cloexec_flag_set(CuTest *tc)
 }
 #endif
 
+static msocket_error_t on_consume_none_stream_data(void *arg, void *socket, const uint8_t *data,
+  const uint32_t num_bytes, uint32_t *consumed_bytes, uint32_t *msg_size_hint)
+{
+  (void)arg;
+  (void)socket;
+  (void)data;
+  (void)num_bytes;
+  *consumed_bytes = 0u;
+  *msg_size_hint = 0u;
+  return MSOCKET_NO_ERROR;
+}
+
+static msocket_error_t on_hint_over_cap_stream_data(void *arg, void *socket, const uint8_t *data,
+  const uint32_t num_bytes, uint32_t *consumed_bytes, uint32_t *msg_size_hint)
+{
+  (void)arg;
+  (void)socket;
+  (void)data;
+  (void)num_bytes;
+  *consumed_bytes = 0u;
+  *msg_size_hint = 128u;
+  return MSOCKET_NO_ERROR;
+}
+
+static msocket_error_t on_overconsume_stream_data(void *arg, void *socket, const uint8_t *data,
+  const uint32_t num_bytes, uint32_t *consumed_bytes, uint32_t *msg_size_hint)
+{
+  (void)arg;
+  (void)socket;
+  (void)data;
+  *consumed_bytes = num_bytes + 10u;
+  *msg_size_hint = 0u;
+  return MSOCKET_NO_ERROR;
+}
+
+static void test_rx_buffer_cap_and_consumed_bounds_check(CuTest *tc)
+{
+  uint16_t const port = 19944u;
+  batch2_ctx_t srv_ctx;
+  batch2_ctx_init(&srv_ctx);
+
+  /* Subtest A: RX buffer cap inherited on accept and enforced during io_read_stream */
+  msocket_t *srv = msocket_new(MSOCKET_ADDR_INET);
+  msocket_t *cli = msocket_new(MSOCKET_ADDR_INET);
+  CuAssertPtrNotNull(tc, srv);
+  CuAssertPtrNotNull(tc, cli);
+  CuAssertIntEquals(tc, 0, (int)msocket_get_max_rx_buffer_size(srv));
+  msocket_set_max_rx_buffer_size(srv, 64u);
+  CuAssertIntEquals(tc, 64, (int)msocket_get_max_rx_buffer_size(srv));
+
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_listen(srv, MSOCKET_MODE_STREAM, port, "127.0.0.1"));
+  msocket_handler_t cli_handler;
+  memset(&cli_handler, 0, sizeof(cli_handler));
+  msocket_set_handler(cli, &cli_handler, NULL);
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_connect(cli, "127.0.0.1", port));
+
+  msocket_t *peer = msocket_accept(srv, NULL);
+  CuAssertPtrNotNull(tc, peer);
+  CuAssertIntEquals(tc, 64, (int)msocket_get_max_rx_buffer_size(peer));
+
+  msocket_handler_t peer_handler;
+  memset(&peer_handler, 0, sizeof(peer_handler));
+  peer_handler.stream_data = on_consume_none_stream_data;
+  peer_handler.stream_disconnected = batch2_on_disconnected;
+  msocket_set_handler(peer, &peer_handler, &srv_ctx);
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_start_io(peer));
+
+  char payload[100];
+  memset(payload, 'A', sizeof(payload));
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_send(cli, payload, (uint32_t)sizeof(payload)));
+  CuAssertTrue(tc, wait_sem(srv_ctx.sem_disconnected, 100));
+  CuAssertTrue(tc, adt_streambuffer_size(&peer->stream_rx_buf) <= 64u);
+
+  msocket_close(peer);
+  msocket_delete(peer);
+  msocket_close(cli);
+  msocket_delete(cli);
+  msocket_close(srv);
+  msocket_delete(srv);
+  batch2_ctx_destroy(&srv_ctx);
+
+  /* Subtest B: msg_size_hint > max_rx_buffer_size disconnects with MSOCKET_MEM_ERROR */
+  batch2_ctx_t ctx_b;
+  batch2_ctx_init(&ctx_b);
+  msocket_t *sock_b = msocket_new(MSOCKET_ADDR_INET);
+  CuAssertPtrNotNull(tc, sock_b);
+  msocket_set_max_rx_buffer_size(sock_b, 64u);
+  msocket_handler_t h_b;
+  memset(&h_b, 0, sizeof(h_b));
+  h_b.stream_data = on_hint_over_cap_stream_data;
+  h_b.stream_disconnected = batch2_on_disconnected;
+  msocket_set_handler(sock_b, &h_b, &ctx_b);
+  CuAssertIntEquals(tc, MSOCKET_MEM_ERROR, msocket_common_on_data(sock_b, (const uint8_t *)"abcd", 4u));
+  MUTEX_LOCK(ctx_b.lock);
+  int const disc_b = ctx_b.disconnect_count;
+  MUTEX_UNLOCK(ctx_b.lock);
+  CuAssertIntEquals(tc, 1, disc_b);
+  msocket_delete(sock_b);
+  batch2_ctx_destroy(&ctx_b);
+
+  /* Subtest C: consumed_bytes > cur_len disconnects cleanly without asserting/underflowing */
+  batch2_ctx_t ctx_c;
+  batch2_ctx_init(&ctx_c);
+  msocket_t *sock_c = msocket_new(MSOCKET_ADDR_INET);
+  CuAssertPtrNotNull(tc, sock_c);
+  msocket_handler_t h_c;
+  memset(&h_c, 0, sizeof(h_c));
+  h_c.stream_data = on_overconsume_stream_data;
+  h_c.stream_disconnected = batch2_on_disconnected;
+  msocket_set_handler(sock_c, &h_c, &ctx_c);
+  CuAssertIntEquals(tc, MSOCKET_INVALID_ARGUMENT_ERROR, msocket_common_on_data(sock_c, (const uint8_t *)"abcd", 4u));
+  MUTEX_LOCK(ctx_c.lock);
+  int const disc_c = ctx_c.disconnect_count;
+  MUTEX_UNLOCK(ctx_c.lock);
+  CuAssertIntEquals(tc, 1, disc_c);
+  msocket_delete(sock_c);
+  batch2_ctx_destroy(&ctx_c);
+}
+
+static void test_tcp_connect_timeout_option(CuTest *tc)
+{
+  uint16_t const open_port = 19945u;
+  uint16_t const closed_port = 19946u;
+
+  msocket_t *srv = msocket_new(MSOCKET_ADDR_INET);
+  msocket_t *cli = msocket_new(MSOCKET_ADDR_INET);
+  CuAssertPtrNotNull(tc, srv);
+  CuAssertPtrNotNull(tc, cli);
+
+  CuAssertIntEquals(tc, 0, (int)msocket_get_connect_timeout_ms(cli));
+  msocket_set_connect_timeout_ms(cli, 500u);
+  CuAssertIntEquals(tc, 500, (int)msocket_get_connect_timeout_ms(cli));
+
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_listen(srv, MSOCKET_MODE_STREAM, open_port, "127.0.0.1"));
+  batch2_ctx_t srv_ctx;
+  batch2_ctx_init(&srv_ctx);
+  msocket_handler_t cli_handler;
+  memset(&cli_handler, 0, sizeof(cli_handler));
+  msocket_set_handler(cli, &cli_handler, NULL);
+
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_connect(cli, "127.0.0.1", open_port));
+  msocket_t *peer = msocket_accept(srv, NULL);
+  CuAssertPtrNotNull(tc, peer);
+  msocket_handler_t peer_handler;
+  memset(&peer_handler, 0, sizeof(peer_handler));
+  peer_handler.stream_data = batch2_on_data;
+  msocket_set_handler(peer, &peer_handler, &srv_ctx);
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_start_io(peer));
+
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_send(cli, "timeout-ok", 10u));
+  CuAssertTrue(tc, wait_sem(srv_ctx.sem_data, 100));
+
+  msocket_close(peer);
+  msocket_delete(peer);
+  msocket_close(cli);
+  msocket_delete(cli);
+  msocket_close(srv);
+  msocket_delete(srv);
+  batch2_ctx_destroy(&srv_ctx);
+
+  /* Connecting with timeout to a closed port fails promptly */
+  msocket_t *cli2 = msocket_new(MSOCKET_ADDR_INET);
+  CuAssertPtrNotNull(tc, cli2);
+  msocket_set_connect_timeout_ms(cli2, 250u);
+  msocket_set_handler(cli2, &cli_handler, NULL);
+  uint64_t const t0 = msocket_monotonic_time_ms();
+  CuAssertIntEquals(tc, MSOCKET_SOCKET_ERROR, msocket_connect(cli2, "127.0.0.1", closed_port));
+  CuAssertTrue(tc, (msocket_monotonic_time_ms() - t0) < 2000u);
+  msocket_delete(cli2);
+}
+
 CuSuite *testsuite_msocket_loopback(void)
 {
   CuSuite *suite = CuSuiteNew();
@@ -1516,6 +1687,8 @@ CuSuite *testsuite_msocket_loopback(void)
   SUITE_ADD_TEST(suite, test_tcp_listen_bind_address_ipv4_and_ipv6);
   SUITE_ADD_TEST(suite, test_close_from_callback_terminates_connection_without_deadlock);
   SUITE_ADD_TEST(suite, test_send_to_validates_address_and_payload);
+  SUITE_ADD_TEST(suite, test_rx_buffer_cap_and_consumed_bounds_check);
+  SUITE_ADD_TEST(suite, test_tcp_connect_timeout_option);
 #if defined(MSOCKET_ENABLE_TLS)
   SUITE_ADD_TEST(suite, test_tls_handshake_failure_triggers_disconnect_once);
   SUITE_ADD_TEST(suite, test_tls_config_fails_closed_on_bad_or_missing_certs);

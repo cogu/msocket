@@ -297,3 +297,13 @@ msocket_error_t msocket_os_apply_tcp_keepalive(os_socket_t sockfd, const msocket
 }
 
 void msocket_os_set_cloexec(os_socket_t fd) { (void)fd; }
+
+bool msocket_os_set_nonblocking(os_socket_t fd, bool nonblocking)
+{
+  if (OS_SOCKET_IS_INVALID(fd))
+  {
+    return false;
+  }
+  u_long mode = nonblocking ? 1UL : 0UL;
+  return ioctlsocket(fd, FIONBIO, &mode) == 0;
+}
