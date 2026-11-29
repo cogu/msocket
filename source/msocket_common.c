@@ -257,6 +257,18 @@ void msocket_set_server(msocket_t *self, msocket_server_t *server)
   }
 }
 
+bool msocket_is_io_thread(const msocket_t *self)
+{
+  if ((self == NULL) || (self->os == NULL))
+  {
+    return false;
+  }
+  msocket_os_mutex_lock(self->os);
+  bool const result = self->os->thread_running && msocket_thread_is_current(self->os->io_thread);
+  msocket_os_mutex_unlock(self->os);
+  return result;
+}
+
 msocket_state_t msocket_state(msocket_t *self)
 {
   if (self != NULL && self->os != NULL)

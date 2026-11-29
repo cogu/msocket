@@ -32,6 +32,13 @@ target_include_directories(msocket_test_harness PRIVATE
     ${ADT_DIR}/include
 )
 
+add_executable(msocket_cpp_harness msocket_cpp_harness.cpp)
+target_link_libraries(msocket_cpp_harness PRIVATE msocket_adapter msocket adt ${PLATFORM_LIBS})
+target_include_directories(msocket_cpp_harness PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../include
+    ${ADT_DIR}/include
+)
+
 if(PYTEST_EXECUTABLE)
     add_test(NAME msocket_integration
         COMMAND "${PYTEST_EXECUTABLE}" "-v"

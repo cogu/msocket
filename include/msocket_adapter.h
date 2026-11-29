@@ -116,10 +116,17 @@ public:
 
   int connect(std::string_view address, std::uint16_t port) override;
   int connect_unix(std::string_view path) override;
+  using Socket::send;
   int send(const std::uint8_t *data, std::size_t size) override;
   void start_io() override;
   void close() override;
   void set_listener(SocketListener *listener) override;
+
+  int set_tcp_nodelay(bool enable);
+  bool get_tcp_nodelay() const;
+  int set_tcp_keepalive(const msocket_tcp_keepalive_t &config);
+  void set_connect_timeout_ms(std::uint32_t timeout_ms);
+  void set_max_rx_buffer_size(std::uint32_t max_bytes);
 
   msocket_t *raw_handle() const noexcept { return m_socket; }
   msocket_t *release() noexcept;
@@ -146,6 +153,7 @@ public:
 
   int connect(std::string_view address, std::uint16_t port) override;
   int connect_unix(std::string_view path) override;
+  using Socket::send;
   int send(const std::uint8_t *data, std::size_t size) override;
   void start_io() override;
   void close() override;
@@ -189,6 +197,11 @@ public:
   int start_unix(const char *socket_path);
   void stop();
   void set_listener(ServerListener *listener);
+
+  int set_tcp_nodelay(bool enable);
+  bool get_tcp_nodelay() const;
+  int set_tcp_keepalive(const msocket_tcp_keepalive_t &config);
+  void set_max_rx_buffer_size(std::uint32_t max_bytes);
 
   msocket_server_t *raw_handle() const noexcept { return m_server; }
 

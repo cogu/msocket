@@ -66,11 +66,18 @@ void c_stream_accept(void *arg, msocket_server_t *server, void *socket)
   (void)server;
   auto listener = reinterpret_cast<msocket::ServerListener *>(arg);
   auto child_socket = reinterpret_cast<msocket_t *>(socket);
-  if ((listener != nullptr) && (child_socket != nullptr))
+  if (child_socket != nullptr)
   {
     msocket_set_server(child_socket, nullptr);
-    auto accepted = std::make_unique<msocket::TcpSocket>(child_socket, true);
-    listener->on_connection_accepted(std::move(accepted));
+    if (listener != nullptr)
+    {
+      auto accepted = std::make_unique<msocket::TcpSocket>(child_socket, true);
+      listener->on_connection_accepted(std::move(accepted));
+    }
+    else
+    {
+      msocket_delete(child_socket);
+    }
   }
 }
 
@@ -180,6 +187,12 @@ void TcpSocket::close()
 {
   if (m_socket != nullptr)
   {
+    if (msocket_is_io_thread(m_socket))
+    {
+      /* Signal closing & shut down descriptor without freeing m_socket/handler_table on the I/O thread. */
+      msocket_close(m_socket);
+      return;
+    }
     msocket_close(m_socket);
     TcpSocket::set_listener(nullptr);
     if (m_owns_socket)
@@ -189,6 +202,49 @@ void TcpSocket::close()
     m_socket = nullptr;
   }
   m_listener = nullptr;
+}
+
+int TcpSocket::set_tcp_nodelay(bool enable)
+{
+  if (m_socket == nullptr)
+  {
+    return -1;
+  }
+  return static_cast<int>(msocket_set_tcp_nodelay(m_socket, enable));
+}
+
+bool TcpSocket::get_tcp_nodelay() const
+{
+  if (m_socket == nullptr)
+  {
+    return false;
+  }
+  return msocket_get_tcp_nodelay(m_socket);
+}
+
+int TcpSocket::set_tcp_keepalive(const msocket_tcp_keepalive_t &config)
+{
+  if (m_socket == nullptr)
+  {
+    return -1;
+  }
+  return static_cast<int>(msocket_set_tcp_keepalive(m_socket, &config));
+}
+
+void TcpSocket::set_connect_timeout_ms(std::uint32_t timeout_ms)
+{
+  if (m_socket != nullptr)
+  {
+    msocket_set_connect_timeout_ms(m_socket, timeout_ms);
+  }
+}
+
+void TcpSocket::set_max_rx_buffer_size(std::uint32_t max_bytes)
+{
+  if (m_socket != nullptr)
+  {
+    msocket_set_max_rx_buffer_size(m_socket, max_bytes);
+  }
 }
 
 void TcpSocket::set_listener(SocketListener *listener)
@@ -404,12 +460,47 @@ int TcpServer::start(std::uint16_t tcp_port, const char *address)
 
 int TcpServer::start_unix(const char *socket_path)
 {
-  if (m_server == nullptr)
+  if ((m_server == nullptr) || (socket_path == nullptr))
   {
     return -1;
   }
   msocket_server_unix_start(m_server, socket_path);
-  return 0;
+  return (m_server->accept_socket != nullptr) ? 0 : -1;
+}
+
+int TcpServer::set_tcp_nodelay(bool enable)
+{
+  if (m_server == nullptr)
+  {
+    return -1;
+  }
+  return static_cast<int>(msocket_server_set_tcp_nodelay(m_server, enable));
+}
+
+bool TcpServer::get_tcp_nodelay() const
+{
+  if (m_server == nullptr)
+  {
+    return false;
+  }
+  return msocket_server_get_tcp_nodelay(m_server);
+}
+
+int TcpServer::set_tcp_keepalive(const msocket_tcp_keepalive_t &config)
+{
+  if (m_server == nullptr)
+  {
+    return -1;
+  }
+  return static_cast<int>(msocket_server_set_tcp_keepalive(m_server, &config));
+}
+
+void TcpServer::set_max_rx_buffer_size(std::uint32_t max_bytes)
+{
+  if (m_server != nullptr)
+  {
+    msocket_server_set_max_rx_buffer_size(m_server, max_bytes);
+  }
 }
 
 void TcpServer::stop()

@@ -488,6 +488,17 @@ void msocket_set_connect_timeout_ms(msocket_t *self, uint32_t timeout_ms);
 uint32_t msocket_get_connect_timeout_ms(const msocket_t *self);
 
 /**
+ * Returns true if the calling thread is this socket's background I/O thread.
+ *
+ * Useful for wrappers/callbacks that need to avoid destroying an msocket
+ * synchronously from inside its own event handler callback.
+ *
+ * @param self Pointer to msocket_t instance.
+ * @return True if currently executing on self's I/O thread, false otherwise.
+ */
+bool msocket_is_io_thread(const msocket_t *self);
+
+/**
  * Returns the current state of the socket (e.g. MSOCKET_STATE_ESTABLISHED, MSOCKET_STATE_CLOSING).
  *
  * @param self Pointer to msocket_t instance.

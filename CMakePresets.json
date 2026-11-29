@@ -116,7 +116,8 @@
       "configurePreset": "clang-test",
       "targets": [
         "msocket_unit",
-        "msocket_test_harness"
+        "msocket_test_harness",
+        "msocket_cpp_harness"
       ]
     },
     {
@@ -124,7 +125,8 @@
       "configurePreset": "clang-asan",
       "targets": [
         "msocket_unit",
-        "msocket_test_harness"
+        "msocket_test_harness",
+        "msocket_cpp_harness"
       ]
     },
     {
@@ -132,7 +134,8 @@
       "configurePreset": "clang-tsan",
       "targets": [
         "msocket_unit",
-        "msocket_test_harness"
+        "msocket_test_harness",
+        "msocket_cpp_harness"
       ]
     },
     {
@@ -140,7 +143,8 @@
       "configurePreset": "clang-tidy",
       "targets": [
         "msocket_unit",
-        "msocket_test_harness"
+        "msocket_test_harness",
+        "msocket_cpp_harness"
       ]
     },
     {
@@ -156,7 +160,8 @@
       "configurePreset": "gcc-test",
       "targets": [
         "msocket_unit",
-        "msocket_test_harness"
+        "msocket_test_harness",
+        "msocket_cpp_harness"
       ]
     }
   ],

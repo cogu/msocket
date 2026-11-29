@@ -53,6 +53,7 @@ ctest --preset clang-test -L integration
 | [`test_unix_sockets.py`](test_unix_sockets.py) | POSIX UNIX domain filesystem sockets, cross-process `SO_PEERCRED` (`PID`/`UID`/`GID`) verification, Linux abstract namespace interop, and inherited pre-bound FD adoption (`msocket_server_unix_start_fd`). |
 | [`test_tls_interop.py`](test_tls_interop.py) | Mbed TLS ↔ OpenSSL (Python `ssl`) TLS streaming, mTLS valid/missing/untrusted client certificates (including `stream_disconnected` on handshake failure), abrupt mid-handshake closes, and `msocket` TLS client verification. |
 | [`test_os_resilience.py`](test_os_resilience.py) | Real `SIGUSR1` `EINTR` storms (echo, inactivity accounting, and prompt `SIGTERM` shutdown), real kernel `EMFILE` recovery via `RLIMIT_NOFILE`, and `> FD_SETSIZE` scaling (`1,050` simultaneous connections). |
+| [`test_cpp_adapter.py`](test_cpp_adapter.py) | Multi-process tests for the C++ `msocket_adapter` API (`TcpServer`, `TcpSocket`, `ServerListener`, `SocketListener`) via [`msocket_cpp_harness`](../tests/msocket_cpp_harness.cpp): IPv4/IPv6/UNIX echo, 25-client churn + TCP `RST`, handler errors, RX buffer caps, and external Python interop. |
 
 ---
 

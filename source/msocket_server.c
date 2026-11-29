@@ -166,10 +166,20 @@ void msocket_server_delete(msocket_server_t *self)
 
 void msocket_server_set_handler(msocket_server_t *self, const msocket_handler_t *handler, void *handler_arg)
 {
-  if (self != NULL && handler != NULL)
+  if ((self != NULL) && (self->os != NULL))
   {
-    memcpy(&self->handler_table, handler, sizeof(msocket_handler_t));
-    self->handler_arg = handler_arg;
+    MUTEX_LOCK(self->os->mutex);
+    if (handler != NULL)
+    {
+      memcpy(&self->handler_table, handler, sizeof(msocket_handler_t));
+      self->handler_arg = handler_arg;
+    }
+    else
+    {
+      memset(&self->handler_table, 0, sizeof(msocket_handler_t));
+      self->handler_arg = NULL;
+    }
+    MUTEX_UNLOCK(self->os->mutex);
   }
 }
 
@@ -675,9 +685,21 @@ static void accept_task(void *arg)
     {
       msocket_set_server(child, self);
     }
-    if (self->handler_table.stream_accept != NULL)
+    void (*on_accept)(void *, msocket_server_t *, void *) = NULL;
+    void *handler_arg = NULL;
+    MUTEX_LOCK(self->os->mutex);
+    on_accept = self->handler_table.stream_accept;
+    handler_arg = self->handler_arg;
+    MUTEX_UNLOCK(self->os->mutex);
+
+    if (on_accept != NULL)
     {
-      self->handler_table.stream_accept(self->handler_arg, self, (void *)child);
+      on_accept(handler_arg, self, (void *)child);
+    }
+    else
+    {
+      msocket_set_server(child, NULL);
+      msocket_delete(child);
     }
   }
 

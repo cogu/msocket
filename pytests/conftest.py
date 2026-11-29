@@ -19,9 +19,9 @@ import pytest
 MSOCKET_ROOT = Path(__file__).resolve().parent.parent
 
 
-def find_harness_binary() -> Path:
-    """Locate the compiled msocket_test_harness executable."""
-    exe_name = "msocket_test_harness.exe" if os.name == "nt" else "msocket_test_harness"
+def find_binary(base_name: str) -> Path:
+    """Locate a compiled msocket test binary."""
+    exe_name = f"{base_name}.exe" if os.name == "nt" else base_name
     candidates: list[Path] = []
 
     build_dir = os.environ.get("MSOCKET_BUILD_DIR")
@@ -48,6 +48,11 @@ def find_harness_binary() -> Path:
         f"Could not find {exe_name}. Build a test preset first (e.g. `cmake --build --preset clang-test`).\n"
         f"Searched:\n  {searched}"
     )
+
+
+def find_harness_binary() -> Path:
+    """Locate the compiled msocket_test_harness executable."""
+    return find_binary("msocket_test_harness")
 
 
 def get_free_port(family: int = socket.AF_INET, sock_type: int = socket.SOCK_STREAM) -> int:
@@ -245,9 +250,12 @@ def harness_bin() -> Path:
     return find_harness_binary()
 
 
-@pytest.fixture
-def start_harness(harness_bin: Path):
-    """Factory fixture that spawns HarnessProcess instances and guarantees teardown."""
+@pytest.fixture(scope="session")
+def cpp_harness_bin() -> Path:
+    return find_binary("msocket_cpp_harness")
+
+
+def _make_harness_factory(binary: Path):
     procs: list[HarnessProcess] = []
 
     def _start(
@@ -256,15 +264,17 @@ def start_harness(harness_bin: Path):
         preexec_fn: Callable[[], None] | None = None,
     ) -> HarnessProcess:
         proc = HarnessProcess(
-            [str(harness_bin), *cli_args],
+            [str(binary), *cli_args],
             pass_fds=pass_fds,
             preexec_fn=preexec_fn,
         )
         procs.append(proc)
         return proc
 
-    yield _start
+    return _start, procs
 
+
+def _teardown_procs(procs: list[HarnessProcess]) -> None:
     sanitizer_errors: list[AssertionError] = []
     for proc in reversed(procs):
         if proc.proc.poll() is None:
@@ -280,6 +290,22 @@ def start_harness(harness_bin: Path):
 
     if sanitizer_errors:
         raise sanitizer_errors[0]
+
+
+@pytest.fixture
+def start_harness(harness_bin: Path):
+    """Factory fixture that spawns C HarnessProcess instances and guarantees teardown."""
+    _start, procs = _make_harness_factory(harness_bin)
+    yield _start
+    _teardown_procs(procs)
+
+
+@pytest.fixture
+def start_cpp_harness(cpp_harness_bin: Path):
+    """Factory fixture that spawns C++ HarnessProcess instances and guarantees teardown."""
+    _start, procs = _make_harness_factory(cpp_harness_bin)
+    yield _start
+    _teardown_procs(procs)
 
 
 @pytest.fixture(scope="session")
