@@ -488,6 +488,23 @@ static void build_tls_config(const harness_config_t *cfg, msocket_tls_config_t *
 #endif
 }
 
+static int get_sockopt_int(os_socket_t fd, int level, int optname, int *out_val)
+{
+  union
+  {
+    int i;
+    unsigned char b;
+  } buf;
+  buf.i = 0;
+  OS_SOCK_LEN_T len = (OS_SOCK_LEN_T)sizeof(buf.i);
+  int rc = getsockopt(fd, level, optname, (char *)&buf.i, &len);
+  if (rc == 0)
+  {
+    *out_val = (len == 1) ? (int)buf.b : buf.i;
+  }
+  return rc;
+}
+
 static void query_tcp_opts(
   const msocket_t *sock, int *nodelay, int *keepalive, int *keepidle, int *keepintvl, int *keepcnt)
 {
@@ -507,21 +524,16 @@ static void query_tcp_opts(
   }
 
   os_socket_t fd = sock->os->tcp_sockfd;
-  OS_SOCK_LEN_T len = (OS_SOCK_LEN_T)sizeof(int);
-  (void)getsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (char *)nodelay, &len);
-  len = (OS_SOCK_LEN_T)sizeof(int);
-  (void)getsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, (char *)keepalive, &len);
+  (void)get_sockopt_int(fd, IPPROTO_TCP, TCP_NODELAY, nodelay);
+  (void)get_sockopt_int(fd, SOL_SOCKET, SO_KEEPALIVE, keepalive);
 #if defined(TCP_KEEPIDLE)
-  len = (OS_SOCK_LEN_T)sizeof(int);
-  (void)getsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, (char *)keepidle, &len);
+  (void)get_sockopt_int(fd, IPPROTO_TCP, TCP_KEEPIDLE, keepidle);
 #endif
 #if defined(TCP_KEEPINTVL)
-  len = (OS_SOCK_LEN_T)sizeof(int);
-  (void)getsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, (char *)keepintvl, &len);
+  (void)get_sockopt_int(fd, IPPROTO_TCP, TCP_KEEPINTVL, keepintvl);
 #endif
 #if defined(TCP_KEEPCNT)
-  len = (OS_SOCK_LEN_T)sizeof(int);
-  (void)getsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, (char *)keepcnt, &len);
+  (void)get_sockopt_int(fd, IPPROTO_TCP, TCP_KEEPCNT, keepcnt);
 #endif
 }
 

@@ -943,6 +943,23 @@ static bool wait_sem(msocket_sem_t *sem, uint32_t timeout_ms)
   return msocket_sem_test(sem) > 0;
 }
 
+static int get_sockopt_int(os_socket_t fd, int level, int optname, int *out_val)
+{
+  union
+  {
+    int i;
+    unsigned char b;
+  } buf;
+  buf.i = 0;
+  OS_SOCK_LEN_T len = (OS_SOCK_LEN_T)sizeof(buf.i);
+  int rc = getsockopt(fd, level, optname, (char *)&buf.i, &len);
+  if (rc == 0)
+  {
+    *out_val = (len == 1) ? (int)buf.b : buf.i;
+  }
+  return rc;
+}
+
 static void on_server_accept_capture_opts(void *arg, msocket_server_t *srv, void *socket)
 {
   (void)srv;
@@ -950,22 +967,17 @@ static void on_server_accept_capture_opts(void *arg, msocket_server_t *srv, void
   msocket_t *child = (msocket_t *)socket;
   if ((cap != NULL) && (child != NULL))
   {
-    OS_SOCK_LEN_T len = (OS_SOCK_LEN_T)sizeof(int);
     cap->accepted_nodelay = msocket_get_tcp_nodelay(child);
-    (void)getsockopt(child->os->tcp_sockfd, IPPROTO_TCP, TCP_NODELAY, (char *)&cap->sock_nodelay, &len);
-    len = (OS_SOCK_LEN_T)sizeof(int);
-    (void)getsockopt(child->os->tcp_sockfd, SOL_SOCKET, SO_KEEPALIVE, (char *)&cap->sock_keepalive, &len);
+    (void)get_sockopt_int(child->os->tcp_sockfd, IPPROTO_TCP, TCP_NODELAY, &cap->sock_nodelay);
+    (void)get_sockopt_int(child->os->tcp_sockfd, SOL_SOCKET, SO_KEEPALIVE, &cap->sock_keepalive);
 #if defined(TCP_KEEPIDLE)
-    len = (OS_SOCK_LEN_T)sizeof(int);
-    (void)getsockopt(child->os->tcp_sockfd, IPPROTO_TCP, TCP_KEEPIDLE, (char *)&cap->sock_keepidle, &len);
+    (void)get_sockopt_int(child->os->tcp_sockfd, IPPROTO_TCP, TCP_KEEPIDLE, &cap->sock_keepidle);
 #endif
 #if defined(TCP_KEEPINTVL)
-    len = (OS_SOCK_LEN_T)sizeof(int);
-    (void)getsockopt(child->os->tcp_sockfd, IPPROTO_TCP, TCP_KEEPINTVL, (char *)&cap->sock_keepintvl, &len);
+    (void)get_sockopt_int(child->os->tcp_sockfd, IPPROTO_TCP, TCP_KEEPINTVL, &cap->sock_keepintvl);
 #endif
 #if defined(TCP_KEEPCNT)
-    len = (OS_SOCK_LEN_T)sizeof(int);
-    (void)getsockopt(child->os->tcp_sockfd, IPPROTO_TCP, TCP_KEEPCNT, (char *)&cap->sock_keepcnt, &len);
+    (void)get_sockopt_int(child->os->tcp_sockfd, IPPROTO_TCP, TCP_KEEPCNT, &cap->sock_keepcnt);
 #endif
     msocket_handler_t child_handler;
     memset(&child_handler, 0, sizeof(child_handler));

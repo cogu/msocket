@@ -26,11 +26,13 @@
 # ifndef WIN32_LEAN_AND_MEAN
 #  define WIN32_LEAN_AND_MEAN
 # endif
-# include <mstcpip.h>
-# include <process.h>
-# include <windows.h>
+// clang-format off
 # include <winsock2.h>
 # include <ws2tcpip.h>
+# include <mstcpip.h>
+# include <windows.h>
+# include <process.h>
+// clang-format on
 
 /* Sockets */
 typedef SOCKET os_socket_t;

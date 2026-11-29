@@ -1069,6 +1069,23 @@ static void test_poll_sustained_eintr_inactivity_accounting_and_prompt_shutdown(
   MUTEX_DESTROY(m_fault_lock);
 }
 
+static int get_sockopt_int(os_socket_t fd, int level, int optname, int *out_val)
+{
+  union
+  {
+    int i;
+    unsigned char b;
+  } buf;
+  buf.i = 0;
+  OS_SOCK_LEN_T len = (OS_SOCK_LEN_T)sizeof(buf.i);
+  int rc = getsockopt(fd, level, optname, (char *)&buf.i, &len);
+  if (rc == 0)
+  {
+    *out_val = (len == 1) ? (int)buf.b : buf.i;
+  }
+  return rc;
+}
+
 static void test_tcp_nodelay_default_and_configurable(CuTest *tc)
 {
   uint16_t const port_disabled = 19930u;
@@ -1103,13 +1120,11 @@ static void test_tcp_nodelay_default_and_configurable(CuTest *tc)
   CuAssertTrue(tc, !msocket_get_tcp_nodelay(peer));
 
   int val = -1;
-  OS_SOCK_LEN_T len = (OS_SOCK_LEN_T)sizeof(val);
-  CuAssertIntEquals(tc, 0, getsockopt(cli->os->tcp_sockfd, IPPROTO_TCP, TCP_NODELAY, (char *)&val, &len));
+  CuAssertIntEquals(tc, 0, get_sockopt_int(cli->os->tcp_sockfd, IPPROTO_TCP, TCP_NODELAY, &val));
   CuAssertIntEquals(tc, 0, val);
 
   val = -1;
-  len = (OS_SOCK_LEN_T)sizeof(val);
-  CuAssertIntEquals(tc, 0, getsockopt(peer->os->tcp_sockfd, IPPROTO_TCP, TCP_NODELAY, (char *)&val, &len));
+  CuAssertIntEquals(tc, 0, get_sockopt_int(peer->os->tcp_sockfd, IPPROTO_TCP, TCP_NODELAY, &val));
   CuAssertIntEquals(tc, 0, val);
 
   /* Dynamically enable TCP_NODELAY on open sockets */
@@ -1119,13 +1134,11 @@ static void test_tcp_nodelay_default_and_configurable(CuTest *tc)
   CuAssertTrue(tc, msocket_get_tcp_nodelay(peer));
 
   val = -1;
-  len = (OS_SOCK_LEN_T)sizeof(val);
-  CuAssertIntEquals(tc, 0, getsockopt(cli->os->tcp_sockfd, IPPROTO_TCP, TCP_NODELAY, (char *)&val, &len));
+  CuAssertIntEquals(tc, 0, get_sockopt_int(cli->os->tcp_sockfd, IPPROTO_TCP, TCP_NODELAY, &val));
   CuAssertTrue(tc, val != 0);
 
   val = -1;
-  len = (OS_SOCK_LEN_T)sizeof(val);
-  CuAssertIntEquals(tc, 0, getsockopt(peer->os->tcp_sockfd, IPPROTO_TCP, TCP_NODELAY, (char *)&val, &len));
+  CuAssertIntEquals(tc, 0, get_sockopt_int(peer->os->tcp_sockfd, IPPROTO_TCP, TCP_NODELAY, &val));
   CuAssertTrue(tc, val != 0);
 
   msocket_close(peer);
@@ -1147,13 +1160,11 @@ static void test_tcp_nodelay_default_and_configurable(CuTest *tc)
   CuAssertPtrNotNull(tc, peer);
 
   val = 0;
-  len = (OS_SOCK_LEN_T)sizeof(val);
-  CuAssertIntEquals(tc, 0, getsockopt(cli->os->tcp_sockfd, IPPROTO_TCP, TCP_NODELAY, (char *)&val, &len));
+  CuAssertIntEquals(tc, 0, get_sockopt_int(cli->os->tcp_sockfd, IPPROTO_TCP, TCP_NODELAY, &val));
   CuAssertTrue(tc, val != 0);
 
   val = 0;
-  len = (OS_SOCK_LEN_T)sizeof(val);
-  CuAssertIntEquals(tc, 0, getsockopt(peer->os->tcp_sockfd, IPPROTO_TCP, TCP_NODELAY, (char *)&val, &len));
+  CuAssertIntEquals(tc, 0, get_sockopt_int(peer->os->tcp_sockfd, IPPROTO_TCP, TCP_NODELAY, &val));
   CuAssertTrue(tc, val != 0);
 
   msocket_close(peer);
@@ -1213,35 +1224,29 @@ static void test_tcp_keepalive_configurable_and_inherited(CuTest *tc)
   CuAssertIntEquals(tc, 5, (int)got.count);
 
   int val = 0;
-  OS_SOCK_LEN_T len = (OS_SOCK_LEN_T)sizeof(val);
-  CuAssertIntEquals(tc, 0, getsockopt(cli->os->tcp_sockfd, SOL_SOCKET, SO_KEEPALIVE, (char *)&val, &len));
+  CuAssertIntEquals(tc, 0, get_sockopt_int(cli->os->tcp_sockfd, SOL_SOCKET, SO_KEEPALIVE, &val));
   CuAssertTrue(tc, val != 0);
 
   val = 0;
-  len = (OS_SOCK_LEN_T)sizeof(val);
-  CuAssertIntEquals(tc, 0, getsockopt(peer->os->tcp_sockfd, SOL_SOCKET, SO_KEEPALIVE, (char *)&val, &len));
+  CuAssertIntEquals(tc, 0, get_sockopt_int(peer->os->tcp_sockfd, SOL_SOCKET, SO_KEEPALIVE, &val));
   CuAssertTrue(tc, val != 0);
 
 #if defined(TCP_KEEPIDLE)
   val = 0;
-  len = (OS_SOCK_LEN_T)sizeof(val);
-  CuAssertIntEquals(tc, 0, getsockopt(cli->os->tcp_sockfd, IPPROTO_TCP, TCP_KEEPIDLE, (char *)&val, &len));
+  CuAssertIntEquals(tc, 0, get_sockopt_int(cli->os->tcp_sockfd, IPPROTO_TCP, TCP_KEEPIDLE, &val));
   CuAssertIntEquals(tc, 30, val);
   val = 0;
-  len = (OS_SOCK_LEN_T)sizeof(val);
-  CuAssertIntEquals(tc, 0, getsockopt(peer->os->tcp_sockfd, IPPROTO_TCP, TCP_KEEPIDLE, (char *)&val, &len));
+  CuAssertIntEquals(tc, 0, get_sockopt_int(peer->os->tcp_sockfd, IPPROTO_TCP, TCP_KEEPIDLE, &val));
   CuAssertIntEquals(tc, 30, val);
 #endif
 #if defined(TCP_KEEPINTVL)
   val = 0;
-  len = (OS_SOCK_LEN_T)sizeof(val);
-  CuAssertIntEquals(tc, 0, getsockopt(peer->os->tcp_sockfd, IPPROTO_TCP, TCP_KEEPINTVL, (char *)&val, &len));
+  CuAssertIntEquals(tc, 0, get_sockopt_int(peer->os->tcp_sockfd, IPPROTO_TCP, TCP_KEEPINTVL, &val));
   CuAssertIntEquals(tc, 10, val);
 #endif
 #if defined(TCP_KEEPCNT)
   val = 0;
-  len = (OS_SOCK_LEN_T)sizeof(val);
-  CuAssertIntEquals(tc, 0, getsockopt(peer->os->tcp_sockfd, IPPROTO_TCP, TCP_KEEPCNT, (char *)&val, &len));
+  CuAssertIntEquals(tc, 0, get_sockopt_int(peer->os->tcp_sockfd, IPPROTO_TCP, TCP_KEEPCNT, &val));
   CuAssertIntEquals(tc, 5, val);
 #endif
 
@@ -1249,8 +1254,7 @@ static void test_tcp_keepalive_configurable_and_inherited(CuTest *tc)
   ka.enable = false;
   CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_set_tcp_keepalive(cli, &ka));
   val = -1;
-  len = (OS_SOCK_LEN_T)sizeof(val);
-  CuAssertIntEquals(tc, 0, getsockopt(cli->os->tcp_sockfd, SOL_SOCKET, SO_KEEPALIVE, (char *)&val, &len));
+  CuAssertIntEquals(tc, 0, get_sockopt_int(cli->os->tcp_sockfd, SOL_SOCKET, SO_KEEPALIVE, &val));
   CuAssertIntEquals(tc, 0, val);
 
   msocket_close(peer);
