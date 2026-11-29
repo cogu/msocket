@@ -519,6 +519,51 @@ static void test_parse_endpoint_null_handling(CuTest *tc)
   CuAssertIntEquals(tc, 0, (int)port);
 }
 
+static msocket_error_t failing_msg_parser(void *arg, void *socket, const uint8_t *data, const uint32_t num_bytes,
+  uint32_t *consumed_bytes, uint32_t *msg_size_hint)
+{
+  (void)arg;
+  (void)socket;
+  (void)data;
+  (void)num_bytes;
+  *consumed_bytes = 0u;
+  *msg_size_hint = 0u;
+  return MSOCKET_GENERIC_ERROR;
+}
+
+static void on_disconnect_counter(void *arg, void *socket)
+{
+  int *count = (int *)arg;
+  (void)socket;
+  (*count)++;
+}
+
+static void test_stream_data_error_notifies_disconnect_once(CuTest *tc)
+{
+  msocket_t *sock = msocket_new(MSOCKET_ADDR_INET);
+  CuAssertPtrNotNull(tc, sock);
+
+  int disconnect_count = 0;
+  msocket_handler_t handler;
+  memset(&handler, 0, sizeof(handler));
+  handler.stream_data = failing_msg_parser;
+  handler.stream_disconnected = on_disconnect_counter;
+  msocket_set_handler(sock, &handler, &disconnect_count);
+
+  sock->state = MSOCKET_STATE_ESTABLISHED;
+  const uint8_t payload[] = {1, 2, 3, 4};
+  msocket_error_t rc = msocket_common_on_data(sock, payload, sizeof(payload));
+  CuAssertIntEquals(tc, MSOCKET_GENERIC_ERROR, rc);
+  CuAssertIntEquals(tc, MSOCKET_STATE_CLOSING, msocket_state(sock));
+  CuAssertIntEquals(tc, 1, disconnect_count);
+
+  /* Subsequent disconnect notification must not duplicate the callback. */
+  msocket_common_on_disconnected(sock);
+  CuAssertIntEquals(tc, 1, disconnect_count);
+
+  msocket_delete(sock);
+}
+
 static void test_msocket_error_str(CuTest *tc)
 {
   CuAssertStrEquals(tc, "No error", msocket_error_str(MSOCKET_NO_ERROR));
@@ -539,6 +584,7 @@ CuSuite *testsuite_msocket_common(void)
   SUITE_ADD_TEST(suite, test_msocket_lifecycle);
   SUITE_ADD_TEST(suite, test_msocket_framing);
   SUITE_ADD_TEST(suite, test_msocket_framing_msg_size_hint);
+  SUITE_ADD_TEST(suite, test_stream_data_error_notifies_disconnect_once);
   SUITE_ADD_TEST(suite, test_msocket_inactivity);
   SUITE_ADD_TEST(suite, test_parse_endpoint_file);
   SUITE_ADD_TEST(suite, test_parse_endpoint_ipv4_without_port);

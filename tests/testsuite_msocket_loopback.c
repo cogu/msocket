@@ -12,6 +12,7 @@
 #include "msocket.h"
 #include "msocket_internal.h"
 #include "test_common.h"
+#include <errno.h>
 #include <string.h>
 #ifndef _WIN32
 # include <fcntl.h>
@@ -541,6 +542,428 @@ static void test_listener_state_remains_listening_during_accept(CuTest *tc)
   msocket_delete(srv);
 }
 
+typedef struct batch2_ctx_tag
+{
+  MUTEX_T lock;
+  msocket_sem_t *sem_connected;
+  msocket_sem_t *sem_data;
+  msocket_sem_t *sem_disconnected;
+  int disconnect_count;
+  int inactivity_count;
+  int data_count;
+  bool fail_on_data;
+  char last_buf[64];
+} batch2_ctx_t;
+
+static void batch2_ctx_init(batch2_ctx_t *ctx)
+{
+  memset(ctx, 0, sizeof(*ctx));
+  MUTEX_INIT(ctx->lock);
+  ctx->sem_connected = msocket_sem_new(0u);
+  ctx->sem_data = msocket_sem_new(0u);
+  ctx->sem_disconnected = msocket_sem_new(0u);
+}
+
+static void batch2_ctx_destroy(batch2_ctx_t *ctx)
+{
+  msocket_sem_delete(ctx->sem_connected);
+  msocket_sem_delete(ctx->sem_data);
+  msocket_sem_delete(ctx->sem_disconnected);
+  MUTEX_DESTROY(ctx->lock);
+}
+
+static void batch2_on_connected(void *arg, void *socket, const char *addr, uint16_t port)
+{
+  batch2_ctx_t *ctx = (batch2_ctx_t *)arg;
+  (void)socket;
+  (void)addr;
+  (void)port;
+  msocket_sem_post(ctx->sem_connected);
+}
+
+static msocket_error_t batch2_on_data(void *arg, void *socket, const uint8_t *data, const uint32_t num_bytes,
+  uint32_t *consumed_bytes, uint32_t *msg_size_hint)
+{
+  batch2_ctx_t *ctx = (batch2_ctx_t *)arg;
+  (void)socket;
+  (void)msg_size_hint;
+  MUTEX_LOCK(ctx->lock);
+  uint32_t copy_len = (num_bytes < sizeof(ctx->last_buf) - 1u) ? num_bytes : sizeof(ctx->last_buf) - 1u;
+  memcpy(ctx->last_buf, data, copy_len);
+  ctx->last_buf[copy_len] = '\0';
+  ctx->data_count++;
+  bool const should_fail = ctx->fail_on_data;
+  MUTEX_UNLOCK(ctx->lock);
+  *consumed_bytes = should_fail ? 0u : num_bytes;
+  msocket_sem_post(ctx->sem_data);
+  return should_fail ? MSOCKET_GENERIC_ERROR : MSOCKET_NO_ERROR;
+}
+
+static void batch2_on_disconnected(void *arg, void *socket)
+{
+  batch2_ctx_t *ctx = (batch2_ctx_t *)arg;
+  (void)socket;
+  MUTEX_LOCK(ctx->lock);
+  ctx->disconnect_count++;
+  MUTEX_UNLOCK(ctx->lock);
+  msocket_sem_post(ctx->sem_disconnected);
+}
+
+static void batch2_on_inactivity(void *arg, void *socket, const uint32_t elapsed_ms)
+{
+  batch2_ctx_t *ctx = (batch2_ctx_t *)arg;
+  (void)socket;
+  (void)elapsed_ms;
+  MUTEX_LOCK(ctx->lock);
+  ctx->inactivity_count++;
+  MUTEX_UNLOCK(ctx->lock);
+}
+
+static bool wait_sem(msocket_sem_t *sem, int max_attempts)
+{
+  int attempts = 0;
+  while (msocket_sem_test(sem) <= 0 && attempts++ < max_attempts)
+  {
+    msocket_sleep_ms(20u);
+  }
+  return attempts < max_attempts;
+}
+
+static void test_stream_data_error_in_io_task_triggers_disconnect_once(CuTest *tc)
+{
+  batch2_ctx_t ctx;
+  batch2_ctx_init(&ctx);
+  ctx.fail_on_data = true;
+
+  msocket_t *srv = msocket_new(MSOCKET_ADDR_INET);
+  CuAssertPtrNotNull(tc, srv);
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_listen(srv, MSOCKET_MODE_STREAM, TCP_PORT + 11u, "127.0.0.1"));
+
+  msocket_t *cli = msocket_new(MSOCKET_ADDR_INET);
+  CuAssertPtrNotNull(tc, cli);
+  msocket_handler_t cli_handler;
+  memset(&cli_handler, 0, sizeof(cli_handler));
+  cli_handler.stream_connected = batch2_on_connected;
+  cli_handler.stream_data = batch2_on_data;
+  cli_handler.stream_disconnected = batch2_on_disconnected;
+  msocket_set_handler(cli, &cli_handler, &ctx);
+
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_connect(cli, "127.0.0.1", TCP_PORT + 11u));
+  msocket_t *peer = msocket_accept(srv, NULL);
+  CuAssertPtrNotNull(tc, peer);
+  CuAssertTrue(tc, wait_sem(ctx.sem_connected, 50));
+
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_send(peer, "BAD!", 4u));
+  CuAssertTrue(tc, wait_sem(ctx.sem_disconnected, 50));
+
+  msocket_close(cli);
+  MUTEX_LOCK(ctx.lock);
+  int const disconnects = ctx.disconnect_count;
+  MUTEX_UNLOCK(ctx.lock);
+  CuAssertIntEquals(tc, 1, disconnects);
+
+  msocket_delete(cli);
+  msocket_close(peer);
+  msocket_delete(peer);
+  msocket_close(srv);
+  msocket_delete(srv);
+  batch2_ctx_destroy(&ctx);
+}
+
+static MUTEX_T m_fault_lock;
+static os_socket_t m_fault_target_fd = OS_SOCKET_INVALID;
+static int m_fault_eintr_remaining = 0;
+static bool m_fault_poll_fail = false;
+
+static int test_poll_error_hook(os_pollfd_t *fds, os_nfds_t nfds, int timeout_ms)
+{
+  bool fail = false;
+  MUTEX_LOCK(m_fault_lock);
+  if (m_fault_poll_fail && nfds == 1 && fds[0].fd == m_fault_target_fd)
+  {
+    fail = true;
+    m_fault_poll_fail = false;
+  }
+  MUTEX_UNLOCK(m_fault_lock);
+  if (fail)
+  {
+#ifdef _WIN32
+    WSASetLastError(WSAENOTSOCK);
+#else
+    errno = EBADF;
+#endif
+    return -1;
+  }
+  return OS_POLL(fds, nfds, timeout_ms);
+}
+
+static int test_recv_eintr_hook(os_socket_t fd, char *buf, int len, int flags)
+{
+  bool inject_eintr = false;
+  MUTEX_LOCK(m_fault_lock);
+  if (fd == m_fault_target_fd && m_fault_eintr_remaining > 0)
+  {
+    m_fault_eintr_remaining--;
+    inject_eintr = true;
+  }
+  MUTEX_UNLOCK(m_fault_lock);
+  if (inject_eintr)
+  {
+#ifdef _WIN32
+    WSASetLastError(WSAEINTR);
+#else
+    errno = EINTR;
+#endif
+    return -1;
+  }
+  return (int)recv(fd, buf, len, flags);
+}
+
+static void test_poll_error_in_io_task_triggers_disconnect_once(CuTest *tc)
+{
+  MUTEX_INIT(m_fault_lock);
+  batch2_ctx_t ctx;
+  batch2_ctx_init(&ctx);
+
+  msocket_t *srv = msocket_new(MSOCKET_ADDR_INET);
+  CuAssertPtrNotNull(tc, srv);
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_listen(srv, MSOCKET_MODE_STREAM, TCP_PORT + 12u, "127.0.0.1"));
+
+  /* First verify intentional msocket_close() does NOT trigger stream_disconnected. */
+  msocket_t *cli_clean = msocket_new(MSOCKET_ADDR_INET);
+  CuAssertPtrNotNull(tc, cli_clean);
+  msocket_handler_t handler;
+  memset(&handler, 0, sizeof(handler));
+  handler.stream_connected = batch2_on_connected;
+  handler.stream_disconnected = batch2_on_disconnected;
+  msocket_set_handler(cli_clean, &handler, &ctx);
+
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_connect(cli_clean, "127.0.0.1", TCP_PORT + 12u));
+  msocket_t *peer_clean = msocket_accept(srv, NULL);
+  CuAssertPtrNotNull(tc, peer_clean);
+  CuAssertTrue(tc, wait_sem(ctx.sem_connected, 50));
+
+  msocket_close(cli_clean);
+  msocket_delete(cli_clean);
+  msocket_close(peer_clean);
+  msocket_delete(peer_clean);
+
+  MUTEX_LOCK(ctx.lock);
+  int const clean_disconnects = ctx.disconnect_count;
+  MUTEX_UNLOCK(ctx.lock);
+  CuAssertIntEquals(tc, 0, clean_disconnects);
+
+  /* Now inject a non-EINTR poll error on a second accepted connection and verify disconnect fires once. */
+  msocket_t *cli_err = msocket_new(MSOCKET_ADDR_INET);
+  CuAssertPtrNotNull(tc, cli_err);
+  msocket_handler_t cli_err_handler;
+  memset(&cli_err_handler, 0, sizeof(cli_err_handler));
+  msocket_set_handler(cli_err, &cli_err_handler, NULL);
+
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_connect(cli_err, "127.0.0.1", TCP_PORT + 12u));
+  msocket_t *peer_err = msocket_accept(srv, NULL);
+  CuAssertPtrNotNull(tc, peer_err);
+
+  MUTEX_LOCK(m_fault_lock);
+  m_fault_target_fd = peer_err->os->tcp_sockfd;
+  m_fault_poll_fail = true;
+  MUTEX_UNLOCK(m_fault_lock);
+  msocket_test_set_poll_hook(test_poll_error_hook);
+
+  msocket_set_handler(peer_err, &handler, &ctx);
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_start_io(peer_err));
+  CuAssertTrue(tc, wait_sem(ctx.sem_disconnected, 50));
+
+  msocket_close(peer_err);
+  msocket_test_set_poll_hook(NULL);
+
+  MUTEX_LOCK(ctx.lock);
+  int const err_disconnects = ctx.disconnect_count;
+  MUTEX_UNLOCK(ctx.lock);
+  CuAssertIntEquals(tc, 1, err_disconnects);
+
+  msocket_delete(peer_err);
+  msocket_close(cli_err);
+  msocket_delete(cli_err);
+  msocket_close(srv);
+  msocket_delete(srv);
+  batch2_ctx_destroy(&ctx);
+  MUTEX_DESTROY(m_fault_lock);
+}
+
+static void test_recv_eintr_retries_without_disconnect(CuTest *tc)
+{
+  MUTEX_INIT(m_fault_lock);
+  batch2_ctx_t ctx;
+  batch2_ctx_init(&ctx);
+
+  msocket_t *srv = msocket_new(MSOCKET_ADDR_INET);
+  CuAssertPtrNotNull(tc, srv);
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_listen(srv, MSOCKET_MODE_STREAM, TCP_PORT + 13u, "127.0.0.1"));
+
+  msocket_t *cli = msocket_new(MSOCKET_ADDR_INET);
+  CuAssertPtrNotNull(tc, cli);
+  msocket_handler_t cli_handler;
+  memset(&cli_handler, 0, sizeof(cli_handler));
+  msocket_set_handler(cli, &cli_handler, NULL);
+
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_connect(cli, "127.0.0.1", TCP_PORT + 13u));
+  msocket_t *peer = msocket_accept(srv, NULL);
+  CuAssertPtrNotNull(tc, peer);
+
+  MUTEX_LOCK(m_fault_lock);
+  m_fault_target_fd = peer->os->tcp_sockfd;
+  m_fault_eintr_remaining = 3;
+  MUTEX_UNLOCK(m_fault_lock);
+  msocket_test_set_recv_hook(test_recv_eintr_hook);
+
+  msocket_handler_t peer_handler;
+  memset(&peer_handler, 0, sizeof(peer_handler));
+  peer_handler.stream_data = batch2_on_data;
+  peer_handler.stream_disconnected = batch2_on_disconnected;
+  msocket_set_handler(peer, &peer_handler, &ctx);
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_start_io(peer));
+
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_send(cli, "AfterINTR", 9u));
+  CuAssertTrue(tc, wait_sem(ctx.sem_data, 50));
+
+  msocket_close(peer);
+  msocket_test_set_recv_hook(NULL);
+
+  MUTEX_LOCK(ctx.lock);
+  int const disconnects = ctx.disconnect_count;
+  char received[64];
+  strcpy(received, ctx.last_buf);
+  MUTEX_UNLOCK(ctx.lock);
+
+  MUTEX_LOCK(m_fault_lock);
+  int const remaining = m_fault_eintr_remaining;
+  MUTEX_UNLOCK(m_fault_lock);
+
+  CuAssertIntEquals(tc, 0, remaining);
+  CuAssertIntEquals(tc, 0, disconnects);
+  CuAssertStrEquals(tc, "AfterINTR", received);
+
+  msocket_delete(peer);
+  msocket_close(cli);
+  msocket_delete(cli);
+  msocket_close(srv);
+  msocket_delete(srv);
+  batch2_ctx_destroy(&ctx);
+  MUTEX_DESTROY(m_fault_lock);
+}
+
+static void test_receive_resets_inactivity_timer(CuTest *tc)
+{
+  batch2_ctx_t ctx;
+  batch2_ctx_init(&ctx);
+
+  msocket_t *srv = msocket_new(MSOCKET_ADDR_INET);
+  CuAssertPtrNotNull(tc, srv);
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_listen(srv, MSOCKET_MODE_STREAM, TCP_PORT + 14u, "127.0.0.1"));
+
+  msocket_t *cli = msocket_new(MSOCKET_ADDR_INET);
+  CuAssertPtrNotNull(tc, cli);
+  msocket_handler_t cli_handler;
+  memset(&cli_handler, 0, sizeof(cli_handler));
+  cli_handler.stream_connected = batch2_on_connected;
+  cli_handler.stream_data = batch2_on_data;
+  cli_handler.stream_inactivity = batch2_on_inactivity;
+  msocket_set_handler(cli, &cli_handler, &ctx);
+
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_connect(cli, "127.0.0.1", TCP_PORT + 14u));
+  msocket_t *peer = msocket_accept(srv, NULL);
+  CuAssertPtrNotNull(tc, peer);
+  CuAssertTrue(tc, wait_sem(ctx.sem_connected, 50));
+
+  /* Send 4 messages spaced 350ms apart (~1400ms total > 1000ms inactivity interval).
+   * Because each receive resets inactivity_ms, stream_inactivity must NOT fire. */
+  for (int i = 0; i < 4; i++)
+  {
+    msocket_sleep_ms(350u);
+    CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_send(peer, "ping", 4u));
+    CuAssertTrue(tc, wait_sem(ctx.sem_data, 50));
+  }
+
+  MUTEX_LOCK(ctx.lock);
+  int const inactivity_while_receiving = ctx.inactivity_count;
+  MUTEX_UNLOCK(ctx.lock);
+  CuAssertIntEquals(tc, 0, inactivity_while_receiving);
+
+  /* Also exercise concurrent msocket_send() while io_task runs timeout checks (TSan race check). */
+  for (int i = 0; i < 10; i++)
+  {
+    CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_send(cli, "x", 1u));
+    msocket_sleep_ms(10u);
+  }
+
+  msocket_close(cli);
+  msocket_delete(cli);
+  msocket_close(peer);
+  msocket_delete(peer);
+  msocket_close(srv);
+  msocket_delete(srv);
+  batch2_ctx_destroy(&ctx);
+}
+
+#if defined(MSOCKET_ENABLE_TLS)
+# include "msocket_tls.h"
+static void plain_garbage_accept_worker(void *arg)
+{
+  msocket_t *srv = (msocket_t *)arg;
+  msocket_t *peer = msocket_accept(srv, NULL);
+  if (peer != NULL)
+  {
+    msocket_send(peer, "NOT_A_VALID_TLS_RECORD\r\n", 24u);
+    msocket_sleep_ms(50u);
+    msocket_close(peer);
+    msocket_delete(peer);
+  }
+}
+
+static void test_tls_handshake_failure_triggers_disconnect_once(CuTest *tc)
+{
+  batch2_ctx_t ctx;
+  batch2_ctx_init(&ctx);
+
+  msocket_t *srv = msocket_new(MSOCKET_ADDR_INET);
+  CuAssertPtrNotNull(tc, srv);
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_listen(srv, MSOCKET_MODE_STREAM, TCP_PORT + 25u, "127.0.0.1"));
+
+  msocket_thread_t *worker = msocket_thread_create(plain_garbage_accept_worker, srv);
+  CuAssertPtrNotNull(tc, worker);
+
+  msocket_t *cli = msocket_new(MSOCKET_ADDR_INET);
+  CuAssertPtrNotNull(tc, cli);
+  msocket_handler_t cli_handler;
+  memset(&cli_handler, 0, sizeof(cli_handler));
+  cli_handler.stream_connected = batch2_on_connected;
+  cli_handler.stream_disconnected = batch2_on_disconnected;
+  msocket_set_handler(cli, &cli_handler, &ctx);
+
+  msocket_tls_config_t tls_cfg;
+  msocket_tls_config_create(&tls_cfg);
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_connect_tls(cli, "127.0.0.1", TCP_PORT + 25u, &tls_cfg));
+  msocket_tls_config_destroy(&tls_cfg);
+  CuAssertTrue(tc, wait_sem(ctx.sem_disconnected, 100));
+
+  msocket_close(cli);
+  msocket_delete(cli);
+  msocket_thread_join(worker);
+  msocket_thread_delete(worker);
+  msocket_close(srv);
+  msocket_delete(srv);
+
+  MUTEX_LOCK(ctx.lock);
+  int const disconnects = ctx.disconnect_count;
+  MUTEX_UNLOCK(ctx.lock);
+  CuAssertIntEquals(tc, 1, disconnects);
+  CuAssertIntEquals(tc, 0, msocket_sem_test(ctx.sem_connected));
+
+  batch2_ctx_destroy(&ctx);
+}
+#endif
+
 CuSuite *testsuite_msocket_loopback(void)
 {
   CuSuite *suite = CuSuiteNew();
@@ -549,6 +972,13 @@ CuSuite *testsuite_msocket_loopback(void)
   SUITE_ADD_TEST(suite, test_tcp_send_to_closed_peer_returns_error_without_sigpipe);
   SUITE_ADD_TEST(suite, test_tcp_listen_backlog_burst);
   SUITE_ADD_TEST(suite, test_listener_state_remains_listening_during_accept);
+  SUITE_ADD_TEST(suite, test_stream_data_error_in_io_task_triggers_disconnect_once);
+  SUITE_ADD_TEST(suite, test_poll_error_in_io_task_triggers_disconnect_once);
+  SUITE_ADD_TEST(suite, test_recv_eintr_retries_without_disconnect);
+  SUITE_ADD_TEST(suite, test_receive_resets_inactivity_timer);
+#if defined(MSOCKET_ENABLE_TLS)
+  SUITE_ADD_TEST(suite, test_tls_handshake_failure_triggers_disconnect_once);
+#endif
 #ifndef _WIN32
   SUITE_ADD_TEST(suite, test_unix_listen_backlog_burst);
   SUITE_ADD_TEST(suite, test_poll_handles_high_fd_above_fd_setsize);

@@ -1,6 +1,6 @@
 # msocket backlog
 
-## 1. Handling of negative return code
+## 1. Handling of negative return code (Completed)
 
 In msocket, when stream data processing returns an error, its internal io_task thread breaks out of the loop and terminates immediately without calling msocket_common_on_disconnected().
 Can we improve this design?
@@ -18,7 +18,7 @@ The readiness wait retries EINTR, but a failure of the actual accept() call retu
 
 This is a source-confirmed availability defect under the stated error conditions; remote exploitability has not been established.
 
-## 3. Retry interrupted stream receives
+## 3. Retry interrupted stream receives (Completed)
 
 The plain recv() path in [msocket_common.c](source/msocket_common.c) treats every nonpositive result as disconnection, including EINTR on POSIX or WSAEINTR on Windows.
 
@@ -44,14 +44,14 @@ The MSOCKET_STATE_ACCEPTING doesn't serve any purpose except for debugging. It s
 
 Currently, TCP server listens on all interfaces. Add support for selecting what interfaces to bind to.
 
-## 8. Reset inactivity timer on receive and fix `inactivity_ms` data race
+## 8. Reset inactivity timer on receive and fix `inactivity_ms` data race (Completed)
 
 In [msocket_common.c](source/msocket_common.c), `msocket_timeout_reset()` is currently called on `msocket_send()` and `msocket_send_to()`, but never when data is received in `io_read_stream()` or `io_read_dgram()`. As a result, receiving data from a peer does not reset `inactivity_ms`, making `stream_inactivity` unusable for RX or partial-frame timeout tracking.
 
 - Reset `inactivity_ms` on successful stream/datagram receives in addition to sends.
 - In `msocket_common_on_timeout()`, snapshot `self->inactivity_ms` into a local variable while holding `self->os->mutex` before unlocking and invoking `stream_inactivity()`, preventing a data race with concurrent `msocket_send()` resets.
 
-## 9. Failed TLS handshake suppresses `stream_disconnected`
+## 9. Failed TLS handshake suppresses `stream_disconnected` (Completed)
 
 In `io_task()` in [msocket_common.c](source/msocket_common.c), when `msocket_tls_handshake()` returns an error, `self->state` is set to `MSOCKET_STATE_CLOSING` immediately before calling `msocket_common_on_disconnected(self)`. Because `msocket_common_on_disconnected()` skips the callback whenever `self->state == MSOCKET_STATE_CLOSING`, `stream_disconnected` is never invoked on failed TLS or mTLS handshakes, leaving upper-layer connection objects leaked until external cleanup.
 

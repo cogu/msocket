@@ -183,6 +183,7 @@ target_include_directories(msocket_adapter
 ### Tests
 if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
     if(UNIT_TEST)
+        target_compile_definitions(msocket PUBLIC MSOCKET_UNIT_TEST)
         enable_testing()
         add_subdirectory(tests)
     endif()

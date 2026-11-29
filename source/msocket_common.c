@@ -32,8 +32,18 @@
 #define MSG_BUF_SIZE 2048
 
 //////////////////////////////////////////////////////////////////////////////
+// PRIVATE VARIABLES
+//////////////////////////////////////////////////////////////////////////////
+#ifdef MSOCKET_UNIT_TEST
+static msocket_test_poll_hook_t m_test_poll_hook = NULL;
+static msocket_test_recv_hook_t m_test_recv_hook = NULL;
+#endif
+
+//////////////////////////////////////////////////////////////////////////////
 // PRIVATE FUNCTION PROTOTYPES
 //////////////////////////////////////////////////////////////////////////////
+static int do_poll(os_pollfd_t *fds, os_nfds_t nfds, int timeout_ms);
+static int do_recv(os_socket_t fd, char *buf, int len, int flags);
 static void msocket_timeout_reset(msocket_t *self);
 static bool msocket_timeout_increase(msocket_t *self);
 static void destroy_or_delete_child(msocket_t *child, bool placement_new);
@@ -446,7 +456,7 @@ msocket_t *msocket_accept(msocket_t *self, msocket_t *child)
     pfd.events = POLLIN;
     pfd.revents = 0;
 
-    int activity = OS_POLL(&pfd, 1, (int)TIMEOUT_STEP_MS);
+    int activity = do_poll(&pfd, 1, (int)TIMEOUT_STEP_MS);
     if (activity > 0)
     {
       msocket_state_t state;
@@ -938,9 +948,7 @@ msocket_error_t msocket_common_process_stream_data(msocket_t *self)
       self->handler_table->stream_data(self->handler_arg, (void *)self, data, cur_len, &consumed_bytes, &msg_size_hint);
     if (rc != MSOCKET_NO_ERROR)
     {
-      msocket_os_mutex_lock(self->os);
-      self->state = MSOCKET_STATE_CLOSING;
-      msocket_os_mutex_unlock(self->os);
+      msocket_common_on_disconnected(self);
       return rc;
     }
     if (consumed_bytes == 0u)
@@ -950,9 +958,7 @@ msocket_error_t msocket_common_process_stream_data(msocket_t *self)
         adt_error_t err = adt_streambuffer_reserve(&self->stream_rx_buf, msg_size_hint);
         if (err != ADT_NO_ERROR)
         {
-          msocket_os_mutex_lock(self->os);
-          self->state = MSOCKET_STATE_CLOSING;
-          msocket_os_mutex_unlock(self->os);
+          msocket_common_on_disconnected(self);
           return MSOCKET_MEM_ERROR;
         }
       }
@@ -1009,16 +1015,21 @@ void msocket_common_on_timeout(msocket_t *self)
   if (self != NULL)
   {
     bool trigger = false;
+    uint32_t inactivity_ms = 0u;
     msocket_os_mutex_lock(self->os);
     if (self->state == MSOCKET_STATE_ESTABLISHED)
     {
       trigger = msocket_timeout_increase(self);
+      if (trigger)
+      {
+        inactivity_ms = self->inactivity_ms;
+      }
     }
     msocket_os_mutex_unlock(self->os);
 
     if (trigger && self->handler_table != NULL && self->handler_table->stream_inactivity != NULL)
     {
-      self->handler_table->stream_inactivity(self->handler_arg, (void *)self, self->inactivity_ms);
+      self->handler_table->stream_inactivity(self->handler_arg, (void *)self, inactivity_ms);
     }
   }
 }
@@ -1037,6 +1048,34 @@ void msocket_common_reset(msocket_t *self)
 //////////////////////////////////////////////////////////////////////////////
 // PRIVATE FUNCTIONS
 //////////////////////////////////////////////////////////////////////////////
+
+#ifdef MSOCKET_UNIT_TEST
+void msocket_test_set_poll_hook(msocket_test_poll_hook_t hook) { m_test_poll_hook = hook; }
+
+void msocket_test_set_recv_hook(msocket_test_recv_hook_t hook) { m_test_recv_hook = hook; }
+#endif
+
+static int do_poll(os_pollfd_t *fds, os_nfds_t nfds, int timeout_ms)
+{
+#ifdef MSOCKET_UNIT_TEST
+  if (m_test_poll_hook != NULL)
+  {
+    return m_test_poll_hook(fds, nfds, timeout_ms);
+  }
+#endif
+  return OS_POLL(fds, nfds, timeout_ms);
+}
+
+static int do_recv(os_socket_t fd, char *buf, int len, int flags)
+{
+#ifdef MSOCKET_UNIT_TEST
+  if (m_test_recv_hook != NULL)
+  {
+    return m_test_recv_hook(fd, buf, len, flags);
+  }
+#endif
+  return (int)recv(fd, buf, len, flags);
+}
 
 static void msocket_timeout_reset(msocket_t *self)
 {
@@ -1115,6 +1154,9 @@ static bool io_read_dgram(msocket_t *self)
 
   if (rc >= 0)
   {
+    msocket_os_mutex_lock(self->os);
+    msocket_timeout_reset(self);
+    msocket_os_mutex_unlock(self->os);
     msocket_common_on_udp_msg(self, peer_addr, peer_port, buf, (uint32_t)rc);
   }
   return true;
@@ -1137,10 +1179,17 @@ static bool io_read_stream(msocket_t *self)
   else
 #endif
   {
-    rc = (int)recv(self->os->tcp_sockfd, (char *)buf, avail_bytes, 0);
+    rc = do_recv(self->os->tcp_sockfd, (char *)buf, (int)avail_bytes, 0);
+    if ((rc < 0) && OS_SOCKET_ERRNO_IS_INTR())
+    {
+      return true;
+    }
   }
   if (rc > 0)
   {
+    msocket_os_mutex_lock(self->os);
+    msocket_timeout_reset(self);
+    msocket_os_mutex_unlock(self->os);
     if (adt_streambuffer_write_commit(&self->stream_rx_buf, (uint32_t)rc) != ADT_NO_ERROR)
     {
       return false;
@@ -1160,6 +1209,9 @@ static bool io_read_stream(msocket_t *self)
       rc = msocket_tls_read(self->tls, buf, avail_bytes);
       if (rc > 0)
       {
+        msocket_os_mutex_lock(self->os);
+        msocket_timeout_reset(self);
+        msocket_os_mutex_unlock(self->os);
         if (adt_streambuffer_write_commit(&self->stream_rx_buf, (uint32_t)rc) != ADT_NO_ERROR)
         {
           return false;
@@ -1171,14 +1223,13 @@ static bool io_read_stream(msocket_t *self)
       }
       else
       {
-        break;
+        return false;
       }
     }
 #endif
   }
   else
   {
-    msocket_common_on_disconnected(self);
     return false;
   }
   return true;
@@ -1207,10 +1258,6 @@ static void io_task(void *arg)
     msocket_error_t tls_err = msocket_tls_handshake(self->tls);
     if (tls_err != MSOCKET_NO_ERROR)
     {
-      msocket_os_mutex_lock(self->os);
-      self->state = MSOCKET_STATE_CLOSING;
-      msocket_os_mutex_unlock(self->os);
-      msocket_common_on_disconnected(self);
       goto io_task_exit;
     }
   }
@@ -1251,7 +1298,7 @@ static void io_task(void *arg)
     pfd.events = POLLIN;
     pfd.revents = 0;
 
-    int activity = OS_POLL(&pfd, 1, (int)TIMEOUT_STEP_MS);
+    int activity = do_poll(&pfd, 1, (int)TIMEOUT_STEP_MS);
     if (activity > 0)
     {
       if ((pfd.revents & POLLNVAL) != 0)
@@ -1302,23 +1349,27 @@ static void io_task(void *arg)
 #if defined(MSOCKET_ENABLE_TLS)
 io_task_exit:
 #endif
-{
-  msocket_server_t *server = NULL;
-  msocket_os_mutex_lock(self->os);
-  if (OS_SOCKET_IS_VALID(self->os->tcp_sockfd))
+  if ((self->socket_mode & MSOCKET_MODE_STREAM) != 0u)
   {
-    OS_SOCKET_SHUTDOWN(self->os->tcp_sockfd);
+    msocket_common_on_disconnected(self);
   }
-  self->state = MSOCKET_STATE_CLOSING;
-  server = self->server;
-  self->server = NULL;
-  msocket_os_mutex_unlock(self->os);
+  {
+    msocket_server_t *server = NULL;
+    msocket_os_mutex_lock(self->os);
+    if (OS_SOCKET_IS_VALID(self->os->tcp_sockfd))
+    {
+      OS_SOCKET_SHUTDOWN(self->os->tcp_sockfd);
+    }
+    self->state = MSOCKET_STATE_CLOSING;
+    server = self->server;
+    self->server = NULL;
+    msocket_os_mutex_unlock(self->os);
 
-  if (server != NULL)
-  {
-    msocket_server_reap_connection(server, (void *)self);
+    if (server != NULL)
+    {
+      msocket_server_reap_connection(server, (void *)self);
+    }
   }
-}
 }
 
 //////////////////////////////////////////////////////////////////////////////

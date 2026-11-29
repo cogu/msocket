@@ -217,4 +217,11 @@ void msocket_common_on_udp_msg(
 void msocket_common_on_timeout(msocket_t *self);
 void msocket_common_reset(msocket_t *self);
 
+#ifdef MSOCKET_UNIT_TEST
+typedef int (*msocket_test_poll_hook_t)(os_pollfd_t *fds, os_nfds_t nfds, int timeout_ms);
+typedef int (*msocket_test_recv_hook_t)(os_socket_t fd, char *buf, int len, int flags);
+void msocket_test_set_poll_hook(msocket_test_poll_hook_t hook);
+void msocket_test_set_recv_hook(msocket_test_recv_hook_t hook);
+#endif
+
 #endif /* MSOCKET_INTERNAL_H */
