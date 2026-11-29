@@ -14,6 +14,7 @@
 //////////////////////////////////////////////////////////////////////////////
 #include "msocket.h"
 #include "msocket_internal.h"
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -227,4 +228,70 @@ msocket_error_t msocket_os_vsock_connect(msocket_t *self, uint32_t cid, uint32_t
   (void)cid;
   (void)port;
   return MSOCKET_NOT_IMPLEMENTED_ERROR;
+}
+
+//////////////////////////////////////////////////////////////////////////////
+// TCP SOCKET OPTIONS
+//////////////////////////////////////////////////////////////////////////////
+
+msocket_error_t msocket_os_apply_tcp_nodelay(os_socket_t sockfd, bool enable)
+{
+  if (OS_SOCKET_IS_INVALID(sockfd))
+  {
+    return MSOCKET_INVALID_ARGUMENT_ERROR;
+  }
+  BOOL flag = enable ? TRUE : FALSE;
+  if (setsockopt(sockfd, IPPROTO_TCP, TCP_NODELAY, OS_SOCKOPT_CAST(&flag), sizeof(flag)) != 0)
+  {
+    return MSOCKET_SOCKET_ERROR;
+  }
+  return MSOCKET_NO_ERROR;
+}
+
+msocket_error_t msocket_os_apply_tcp_keepalive(os_socket_t sockfd, const msocket_tcp_keepalive_t *config)
+{
+  if (OS_SOCKET_IS_INVALID(sockfd) || config == NULL)
+  {
+    return MSOCKET_INVALID_ARGUMENT_ERROR;
+  }
+  BOOL enable = config->enable ? TRUE : FALSE;
+  if (setsockopt(sockfd, SOL_SOCKET, SO_KEEPALIVE, OS_SOCKOPT_CAST(&enable), sizeof(enable)) != 0)
+  {
+    return MSOCKET_SOCKET_ERROR;
+  }
+  if (!config->enable)
+  {
+    return MSOCKET_NO_ERROR;
+  }
+  if ((config->idle_s > 0u) || (config->interval_s > 0u))
+  {
+    if ((config->idle_s > (UINT32_MAX / 1000u)) || (config->interval_s > (UINT32_MAX / 1000u)))
+    {
+      return MSOCKET_INVALID_ARGUMENT_ERROR;
+    }
+    struct tcp_keepalive ka;
+    DWORD bytes_returned = 0;
+    ka.onoff = 1u;
+    ka.keepalivetime = (config->idle_s > 0u) ? (config->idle_s * 1000u) : 7200000u;
+    ka.keepaliveinterval = (config->interval_s > 0u) ? (config->interval_s * 1000u) : 1000u;
+    if (WSAIoctl(sockfd, SIO_KEEPALIVE_VALS, &ka, sizeof(ka), NULL, 0, &bytes_returned, NULL, NULL) != 0)
+    {
+      return MSOCKET_SOCKET_ERROR;
+    }
+  }
+#if defined(TCP_KEEPCNT)
+  if (config->count > 0u)
+  {
+    if (config->count > (uint32_t)INT_MAX)
+    {
+      return MSOCKET_INVALID_ARGUMENT_ERROR;
+    }
+    DWORD count = (DWORD)config->count;
+    if (setsockopt(sockfd, IPPROTO_TCP, TCP_KEEPCNT, OS_SOCKOPT_CAST(&count), sizeof(count)) != 0)
+    {
+      return MSOCKET_SOCKET_ERROR;
+    }
+  }
+#endif
+  return MSOCKET_NO_ERROR;
 }

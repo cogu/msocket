@@ -158,6 +158,21 @@ typedef struct msocket_credentials_tag
   int gid; /**< Remote peer primary group ID (GID). */
 } msocket_credentials_t;
 
+/**
+ * OS-level TCP keepalive configuration.
+ *
+ * When enable is true, SO_KEEPALIVE is enabled on TCP sockets.
+ * Zero values for idle_s, interval_s, or count leave the corresponding
+ * OS default unchanged.
+ */
+typedef struct msocket_tcp_keepalive_tag
+{
+  bool enable;         /**< Enable or disable SO_KEEPALIVE. */
+  uint32_t idle_s;     /**< Seconds of inactivity before first keepalive probe (0 = OS default). */
+  uint32_t interval_s; /**< Seconds between subsequent keepalive probes (0 = OS default). */
+  uint32_t count;      /**< Number of failed probes before dropping connection (0 = OS default). */
+} msocket_tcp_keepalive_t;
+
 typedef struct msocket_tag
 {
   msocket_addr_info_t stream_info;
@@ -168,6 +183,8 @@ typedef struct msocket_tag
   msocket_state_t state;
   uint8_t socket_mode;
   uint8_t address_family;
+  bool tcp_nodelay;
+  msocket_tcp_keepalive_t tcp_keepalive;
   uint32_t inactivity_ms;
   uint32_t inactivity_call_ms;
   struct msocket_server_tag *server;
@@ -386,6 +403,48 @@ msocket_error_t msocket_send_to(
  * @return MSOCKET_NO_ERROR on success, or error code on failure.
  */
 msocket_error_t msocket_send(msocket_t *self, const void *msg_data, uint32_t msg_len);
+
+/**
+ * Enables or disables TCP_NODELAY (Nagle's algorithm) on a TCP socket.
+ *
+ * Defaults to true for backwards compatibility. May be called before
+ * msocket_connect()/msocket_listen() (to configure new and accepted sockets)
+ * or on an already-open TCP socket.
+ *
+ * @param self Pointer to msocket_t instance (MSOCKET_ADDR_INET or MSOCKET_ADDR_INET6).
+ * @param enable True to enable TCP_NODELAY, false to disable it.
+ * @return MSOCKET_NO_ERROR on success, or error code on failure.
+ */
+msocket_error_t msocket_set_tcp_nodelay(msocket_t *self, bool enable);
+
+/**
+ * Returns whether TCP_NODELAY is configured on this socket.
+ *
+ * @param self Pointer to msocket_t instance.
+ * @return True if TCP_NODELAY is enabled, false otherwise.
+ */
+bool msocket_get_tcp_nodelay(const msocket_t *self);
+
+/**
+ * Configures OS-level TCP keepalive (SO_KEEPALIVE and probe parameters).
+ *
+ * Disabled by default. May be called before msocket_connect()/msocket_listen()
+ * (inherited by accepted child sockets) or on an already-open TCP socket.
+ *
+ * @param self Pointer to msocket_t instance (MSOCKET_ADDR_INET or MSOCKET_ADDR_INET6).
+ * @param config Pointer to keepalive configuration.
+ * @return MSOCKET_NO_ERROR on success, or error code on failure.
+ */
+msocket_error_t msocket_set_tcp_keepalive(msocket_t *self, const msocket_tcp_keepalive_t *config);
+
+/**
+ * Retrieves the currently configured TCP keepalive settings for this socket.
+ *
+ * @param self Pointer to msocket_t instance.
+ * @param config Output pointer to receive the keepalive configuration.
+ * @return MSOCKET_NO_ERROR on success, or error code on failure.
+ */
+msocket_error_t msocket_get_tcp_keepalive(const msocket_t *self, msocket_tcp_keepalive_t *config);
 
 /**
  * Returns the current state of the socket (e.g. MSOCKET_STATE_ESTABLISHED, MSOCKET_STATE_CLOSING).

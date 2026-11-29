@@ -19,6 +19,7 @@
 #include "msocket.h"
 #include "msocket_internal.h"
 #include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -389,4 +390,88 @@ msocket_error_t msocket_os_vsock_connect(msocket_t *self, uint32_t cid, uint32_t
   (void)port;
   return MSOCKET_NOT_IMPLEMENTED_ERROR;
 #endif
+}
+
+//////////////////////////////////////////////////////////////////////////////
+// TCP SOCKET OPTIONS
+//////////////////////////////////////////////////////////////////////////////
+
+msocket_error_t msocket_os_apply_tcp_nodelay(os_socket_t sockfd, bool enable)
+{
+  if (OS_SOCKET_IS_INVALID(sockfd))
+  {
+    return MSOCKET_INVALID_ARGUMENT_ERROR;
+  }
+  int flag = enable ? 1 : 0;
+  if (setsockopt(sockfd, IPPROTO_TCP, TCP_NODELAY, OS_SOCKOPT_CAST(&flag), sizeof(flag)) != 0)
+  {
+    return MSOCKET_SOCKET_ERROR;
+  }
+  return MSOCKET_NO_ERROR;
+}
+
+msocket_error_t msocket_os_apply_tcp_keepalive(os_socket_t sockfd, const msocket_tcp_keepalive_t *config)
+{
+  if (OS_SOCKET_IS_INVALID(sockfd) || config == NULL)
+  {
+    return MSOCKET_INVALID_ARGUMENT_ERROR;
+  }
+  int enable = config->enable ? 1 : 0;
+  if (setsockopt(sockfd, SOL_SOCKET, SO_KEEPALIVE, OS_SOCKOPT_CAST(&enable), sizeof(enable)) != 0)
+  {
+    return MSOCKET_SOCKET_ERROR;
+  }
+  if (!config->enable)
+  {
+    return MSOCKET_NO_ERROR;
+  }
+  if (config->idle_s > 0u)
+  {
+    if (config->idle_s > (uint32_t)INT_MAX)
+    {
+      return MSOCKET_INVALID_ARGUMENT_ERROR;
+    }
+#if defined(TCP_KEEPIDLE)
+    int idle = (int)config->idle_s;
+    if (setsockopt(sockfd, IPPROTO_TCP, TCP_KEEPIDLE, OS_SOCKOPT_CAST(&idle), sizeof(idle)) != 0)
+    {
+      return MSOCKET_SOCKET_ERROR;
+    }
+#elif defined(TCP_KEEPALIVE)
+    int idle = (int)config->idle_s;
+    if (setsockopt(sockfd, IPPROTO_TCP, TCP_KEEPALIVE, OS_SOCKOPT_CAST(&idle), sizeof(idle)) != 0)
+    {
+      return MSOCKET_SOCKET_ERROR;
+    }
+#endif
+  }
+  if (config->interval_s > 0u)
+  {
+    if (config->interval_s > (uint32_t)INT_MAX)
+    {
+      return MSOCKET_INVALID_ARGUMENT_ERROR;
+    }
+#if defined(TCP_KEEPINTVL)
+    int interval = (int)config->interval_s;
+    if (setsockopt(sockfd, IPPROTO_TCP, TCP_KEEPINTVL, OS_SOCKOPT_CAST(&interval), sizeof(interval)) != 0)
+    {
+      return MSOCKET_SOCKET_ERROR;
+    }
+#endif
+  }
+  if (config->count > 0u)
+  {
+    if (config->count > (uint32_t)INT_MAX)
+    {
+      return MSOCKET_INVALID_ARGUMENT_ERROR;
+    }
+#if defined(TCP_KEEPCNT)
+    int count = (int)config->count;
+    if (setsockopt(sockfd, IPPROTO_TCP, TCP_KEEPCNT, OS_SOCKOPT_CAST(&count), sizeof(count)) != 0)
+    {
+      return MSOCKET_SOCKET_ERROR;
+    }
+#endif
+  }
+  return MSOCKET_NO_ERROR;
 }

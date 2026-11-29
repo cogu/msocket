@@ -35,6 +35,7 @@ typedef struct msocket_server_tag
   msocket_t *accept_socket;
   uint16_t tcp_port;
   uint16_t udp_port;
+  char *tcp_addr;
   char *udp_addr;
   char *socket_path;
   int unix_fd;
@@ -43,6 +44,8 @@ typedef struct msocket_server_tag
   adt_ary_t cleanup_items;
   uint8_t cleanup_stop;
   uint8_t address_family;
+  bool tcp_nodelay;
+  msocket_tcp_keepalive_t tcp_keepalive;
   void *handler_arg;
   msocket_handler_t handler_table;
   void (*destructor)(void *arg);
@@ -114,14 +117,86 @@ void msocket_server_delete(msocket_server_t *self);
 void msocket_server_set_handler(msocket_server_t *self, const msocket_handler_t *handler, void *handler_arg);
 
 /**
- * Binds listening sockets and starts the accept thread (and cleanup thread).
+ * Configures the local IP address to bind the TCP listening socket to.
+ *
+ * Pass NULL or an empty string to bind to all interfaces (INADDR_ANY / in6addr_any).
+ * Must be called before starting the server.
+ *
+ * @param self Pointer to msocket_server_t instance (MSOCKET_ADDR_INET or MSOCKET_ADDR_INET6).
+ * @param addr IPv4 or IPv6 address string, or NULL for wildcard.
+ * @return MSOCKET_NO_ERROR on success, or error code on invalid address/family.
+ */
+msocket_error_t msocket_server_set_tcp_address(msocket_server_t *self, const char *addr);
+
+/**
+ * Returns the configured TCP bind address string, or NULL if binding all interfaces.
  *
  * @param self Pointer to msocket_server_t instance.
- * @param udp_addr Optional address to bind UDP port to, or NULL for default.
+ * @return Configured bind address string, or NULL.
+ */
+const char *msocket_server_get_tcp_address(const msocket_server_t *self);
+
+/**
+ * Enables or disables TCP_NODELAY on the server's listening socket and all accepted child sockets.
+ *
+ * Defaults to true for backwards compatibility.
+ *
+ * @param self Pointer to msocket_server_t instance (MSOCKET_ADDR_INET or MSOCKET_ADDR_INET6).
+ * @param enable True to enable TCP_NODELAY, false to disable it.
+ * @return MSOCKET_NO_ERROR on success, or error code on failure.
+ */
+msocket_error_t msocket_server_set_tcp_nodelay(msocket_server_t *self, bool enable);
+
+/**
+ * Returns whether TCP_NODELAY is configured for this server.
+ *
+ * @param self Pointer to msocket_server_t instance.
+ * @return True if TCP_NODELAY is enabled, false otherwise.
+ */
+bool msocket_server_get_tcp_nodelay(const msocket_server_t *self);
+
+/**
+ * Configures OS-level TCP keepalive for the server's listening socket and accepted child sockets.
+ *
+ * Disabled by default.
+ *
+ * @param self Pointer to msocket_server_t instance (MSOCKET_ADDR_INET or MSOCKET_ADDR_INET6).
+ * @param config Pointer to keepalive configuration.
+ * @return MSOCKET_NO_ERROR on success, or error code on failure.
+ */
+msocket_error_t msocket_server_set_tcp_keepalive(msocket_server_t *self, const msocket_tcp_keepalive_t *config);
+
+/**
+ * Retrieves the currently configured TCP keepalive settings for this server.
+ *
+ * @param self Pointer to msocket_server_t instance.
+ * @param config Output pointer to receive the keepalive configuration.
+ * @return MSOCKET_NO_ERROR on success, or error code on failure.
+ */
+msocket_error_t msocket_server_get_tcp_keepalive(const msocket_server_t *self, msocket_tcp_keepalive_t *config);
+
+/**
+ * Binds listening sockets and starts the accept thread (and cleanup thread).
+ *
+ * If udp_port is 0, tcp_port is non-zero, and no TCP address was set via
+ * msocket_server_set_tcp_address(), addr is used as the TCP bind address.
+ *
+ * @param self Pointer to msocket_server_t instance.
+ * @param udp_addr Optional address to bind UDP (or TCP when udp_port == 0), or NULL for wildcard.
  * @param udp_port UDP port to listen on (0 to disable UDP).
  * @param tcp_port TCP port to listen on (0 to disable TCP).
  */
 void msocket_server_start(msocket_server_t *self, const char *udp_addr, uint16_t udp_port, uint16_t tcp_port);
+
+/**
+ * Binds a listening TCP socket on the specified interface address and port, then starts server threads.
+ *
+ * @param self Pointer to msocket_server_t instance.
+ * @param tcp_addr Optional IPv4/IPv6 address to bind to, or NULL to use previously configured address / wildcard.
+ * @param tcp_port TCP port to listen on (must be non-zero).
+ * @return MSOCKET_NO_ERROR on success, or error code on invalid argument or bind failure.
+ */
+msocket_error_t msocket_server_start_tcp(msocket_server_t *self, const char *tcp_addr, uint16_t tcp_port);
 
 /**
  * Binds a listening UNIX domain socket and starts the server threads (POSIX only).

@@ -26,6 +26,7 @@
 # ifndef WIN32_LEAN_AND_MEAN
 #  define WIN32_LEAN_AND_MEAN
 # endif
+# include <mstcpip.h>
 # include <process.h>
 # include <windows.h>
 # include <winsock2.h>
@@ -209,6 +210,9 @@ msocket_error_t msocket_os_get_peer_credentials(const msocket_t *self, msocket_c
 
 msocket_error_t msocket_os_vsock_listen(msocket_t *self, uint32_t cid, uint32_t port);
 msocket_error_t msocket_os_vsock_connect(msocket_t *self, uint32_t cid, uint32_t port);
+
+msocket_error_t msocket_os_apply_tcp_nodelay(os_socket_t sockfd, bool enable);
+msocket_error_t msocket_os_apply_tcp_keepalive(os_socket_t sockfd, const msocket_tcp_keepalive_t *config);
 
 //////////////////////////////////////////////////////////////////////////////
 // COMMON CALLBACKS FROM PLATFORM

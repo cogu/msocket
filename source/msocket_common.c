@@ -20,6 +20,7 @@
 #include <assert.h>
 #include <ctype.h>
 #include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -47,6 +48,8 @@ static int do_poll(os_pollfd_t *fds, os_nfds_t nfds, int timeout_ms);
 static int do_recv(os_socket_t fd, char *buf, int len, int flags);
 static os_socket_t do_accept(os_socket_t fd, struct sockaddr *addr, OS_SOCK_LEN_T *addrlen);
 static bool accept_error_is_immediate_retry(int err);
+static bool is_tcp_address_family(uint8_t address_family);
+static void apply_tcp_socket_options(os_socket_t sockfd, bool tcp_nodelay, const msocket_tcp_keepalive_t *keepalive);
 static void msocket_timeout_reset(msocket_t *self);
 static void msocket_common_on_timeout_elapsed(msocket_t *self, uint32_t elapsed_ms);
 static void destroy_or_delete_child(msocket_t *child, bool placement_new);
@@ -149,6 +152,8 @@ msocket_error_t msocket_create(msocket_t *self, uint8_t address_family)
   self->server = NULL;
   self->socket_mode = MSOCKET_MODE_NONE;
   self->state = MSOCKET_STATE_NONE;
+  self->tcp_nodelay = true;
+  memset(&self->tcp_keepalive, 0, sizeof(self->tcp_keepalive));
   self->tls = NULL;
 
   msocket_timeout_reset(self);
@@ -259,6 +264,78 @@ msocket_state_t msocket_state(msocket_t *self)
   return MSOCKET_STATE_NONE;
 }
 
+msocket_error_t msocket_set_tcp_nodelay(msocket_t *self, bool enable)
+{
+  if ((self == NULL) || (self->os == NULL) || !is_tcp_address_family(self->address_family))
+  {
+    return MSOCKET_INVALID_ARGUMENT_ERROR;
+  }
+  msocket_os_mutex_lock(self->os);
+  if (OS_SOCKET_IS_VALID(self->os->tcp_sockfd))
+  {
+    msocket_error_t rc = msocket_os_apply_tcp_nodelay(self->os->tcp_sockfd, enable);
+    if (rc != MSOCKET_NO_ERROR)
+    {
+      msocket_os_mutex_unlock(self->os);
+      return rc;
+    }
+  }
+  self->tcp_nodelay = enable;
+  msocket_os_mutex_unlock(self->os);
+  return MSOCKET_NO_ERROR;
+}
+
+bool msocket_get_tcp_nodelay(const msocket_t *self)
+{
+  if ((self == NULL) || (self->os == NULL))
+  {
+    return false;
+  }
+  msocket_os_mutex_lock(self->os);
+  bool value = self->tcp_nodelay;
+  msocket_os_mutex_unlock(self->os);
+  return value;
+}
+
+msocket_error_t msocket_set_tcp_keepalive(msocket_t *self, const msocket_tcp_keepalive_t *config)
+{
+  if ((self == NULL) || (self->os == NULL) || (config == NULL) || !is_tcp_address_family(self->address_family))
+  {
+    return MSOCKET_INVALID_ARGUMENT_ERROR;
+  }
+  if (config->enable &&
+    ((config->idle_s > (uint32_t)INT_MAX) || (config->interval_s > (uint32_t)INT_MAX) ||
+      (config->count > (uint32_t)INT_MAX)))
+  {
+    return MSOCKET_INVALID_ARGUMENT_ERROR;
+  }
+  msocket_os_mutex_lock(self->os);
+  if (OS_SOCKET_IS_VALID(self->os->tcp_sockfd))
+  {
+    msocket_error_t rc = msocket_os_apply_tcp_keepalive(self->os->tcp_sockfd, config);
+    if (rc != MSOCKET_NO_ERROR)
+    {
+      msocket_os_mutex_unlock(self->os);
+      return rc;
+    }
+  }
+  self->tcp_keepalive = *config;
+  msocket_os_mutex_unlock(self->os);
+  return MSOCKET_NO_ERROR;
+}
+
+msocket_error_t msocket_get_tcp_keepalive(const msocket_t *self, msocket_tcp_keepalive_t *config)
+{
+  if ((self == NULL) || (self->os == NULL) || (config == NULL))
+  {
+    return MSOCKET_INVALID_ARGUMENT_ERROR;
+  }
+  msocket_os_mutex_lock(self->os);
+  *config = self->tcp_keepalive;
+  msocket_os_mutex_unlock(self->os);
+  return MSOCKET_NO_ERROR;
+}
+
 msocket_error_t msocket_listen(msocket_t *self, uint8_t mode, uint16_t port, const char *addr)
 {
   if (self == NULL || (mode != MSOCKET_MODE_DGRAM && mode != MSOCKET_MODE_STREAM))
@@ -279,20 +356,33 @@ msocket_error_t msocket_listen(msocket_t *self, uint8_t mode, uint16_t port, con
   {
     memset(&saddr6, 0, sizeof(saddr6));
     saddr6.sin6_family = AF_INET6;
-    saddr6.sin6_addr = in6addr_any;
+    if ((mode == MSOCKET_MODE_STREAM) && (addr != NULL) && (addr[0] != '\0'))
+    {
+      if (inet_pton(AF_INET6, addr, &saddr6.sin6_addr) != 1)
+      {
+        return MSOCKET_INVALID_ARGUMENT_ERROR;
+      }
+    }
+    else
+    {
+      saddr6.sin6_addr = in6addr_any;
+    }
     saddr6.sin6_port = htons(port);
   }
   else
   {
     memset(&saddr, 0, sizeof(saddr));
     saddr.sin_family = AF_INET;
-    if (addr == NULL)
+    if ((addr == NULL) || (addr[0] == '\0'))
     {
       saddr.sin_addr.s_addr = INADDR_ANY;
     }
     else
     {
-      inet_pton(AF_INET, addr, &saddr.sin_addr);
+      if (inet_pton(AF_INET, addr, &saddr.sin_addr) != 1)
+      {
+        return MSOCKET_INVALID_ARGUMENT_ERROR;
+      }
     }
     saddr.sin_port = htons(port);
   }
@@ -317,10 +407,17 @@ msocket_error_t msocket_listen(msocket_t *self, uint8_t mode, uint16_t port, con
     setsockopt(sockudp, SOL_SOCKET, SO_REUSEADDR, OS_SOCKOPT_CAST(&one), sizeof(one));
     if (self->address_family == MSOCKET_ADDR_INET6)
     {
-      struct ipv6_mreq mreq;
-      inet_pton(AF_INET6, addr, &(mreq.ipv6mr_multiaddr));
-      mreq.ipv6mr_interface = 0;
-      setsockopt(sockudp, IPPROTO_IPV6, IPV6_JOIN_GROUP, OS_SOCKOPT_CAST(&mreq), sizeof(mreq));
+      if ((addr != NULL) && (addr[0] != '\0'))
+      {
+        struct ipv6_mreq mreq;
+        if (inet_pton(AF_INET6, addr, &(mreq.ipv6mr_multiaddr)) != 1)
+        {
+          OS_SOCKET_CLOSE(sockudp);
+          return MSOCKET_INVALID_ARGUMENT_ERROR;
+        }
+        mreq.ipv6mr_interface = 0;
+        setsockopt(sockudp, IPPROTO_IPV6, IPV6_JOIN_GROUP, OS_SOCKOPT_CAST(&mreq), sizeof(mreq));
+      }
       rc = bind(sockudp, (struct sockaddr *)&saddr6, sizeof(saddr6));
     }
     else
@@ -342,6 +439,13 @@ msocket_error_t msocket_listen(msocket_t *self, uint8_t mode, uint16_t port, con
   else
   {
     os_socket_t socktcp;
+    bool tcp_nodelay = true;
+    msocket_tcp_keepalive_t tcp_keepalive;
+    msocket_os_mutex_lock(self->os);
+    tcp_nodelay = self->tcp_nodelay;
+    tcp_keepalive = self->tcp_keepalive;
+    msocket_os_mutex_unlock(self->os);
+
     self->stream_info.port = port;
     if (self->address_family == MSOCKET_ADDR_INET6)
     {
@@ -357,7 +461,7 @@ msocket_error_t msocket_listen(msocket_t *self, uint8_t mode, uint16_t port, con
     }
 
     setsockopt(socktcp, SOL_SOCKET, SO_REUSEADDR, OS_SOCKOPT_CAST(&one), sizeof(one));
-    setsockopt(socktcp, IPPROTO_TCP, TCP_NODELAY, OS_SOCKOPT_CAST(&one), sizeof(one));
+    apply_tcp_socket_options(socktcp, tcp_nodelay, &tcp_keepalive);
 
     if (self->address_family == MSOCKET_ADDR_INET6)
     {
@@ -374,6 +478,28 @@ msocket_error_t msocket_listen(msocket_t *self, uint8_t mode, uint16_t port, con
       return MSOCKET_SOCKET_ERROR;
     }
 
+    if (port == 0u)
+    {
+      if (self->address_family == MSOCKET_ADDR_INET6)
+      {
+        struct sockaddr_in6 bound6;
+        OS_SOCK_LEN_T bound_len = (OS_SOCK_LEN_T)sizeof(bound6);
+        if (getsockname(socktcp, (struct sockaddr *)&bound6, &bound_len) == 0)
+        {
+          self->stream_info.port = ntohs(bound6.sin6_port);
+        }
+      }
+      else
+      {
+        struct sockaddr_in bound;
+        OS_SOCK_LEN_T bound_len = (OS_SOCK_LEN_T)sizeof(bound);
+        if (getsockname(socktcp, (struct sockaddr *)&bound, &bound_len) == 0)
+        {
+          self->stream_info.port = ntohs(bound.sin_port);
+        }
+      }
+    }
+
     rc = listen(socktcp, MSOCKET_LISTEN_BACKLOG);
     if (rc < 0)
     {
@@ -381,9 +507,11 @@ msocket_error_t msocket_listen(msocket_t *self, uint8_t mode, uint16_t port, con
       return MSOCKET_SOCKET_ERROR;
     }
 
+    msocket_os_mutex_lock(self->os);
     self->os->tcp_sockfd = socktcp;
     self->state = MSOCKET_STATE_LISTENING;
     self->socket_mode |= mode;
+    msocket_os_mutex_unlock(self->os);
     return MSOCKET_NO_ERROR;
   }
 }
@@ -506,7 +634,6 @@ msocket_t *msocket_accept(msocket_t *self, msocket_t *child)
     }
 
     os_socket_t sockfd = OS_SOCKET_INVALID;
-    int one = 1;
     msocket_error_t result = MSOCKET_NO_ERROR;
     int accept_err = 0;
 
@@ -544,8 +671,17 @@ msocket_t *msocket_accept(msocket_t *self, msocket_t *child)
       }
       else
       {
+        bool tcp_nodelay = true;
+        msocket_tcp_keepalive_t tcp_keepalive;
+        msocket_os_mutex_lock(self->os);
+        tcp_nodelay = self->tcp_nodelay;
+        tcp_keepalive = self->tcp_keepalive;
+        msocket_os_mutex_unlock(self->os);
+
         child->stream_info.port = ntohs(cli_addr6.sin6_port);
-        setsockopt(sockfd, IPPROTO_TCP, TCP_NODELAY, OS_SOCKOPT_CAST(&one), sizeof(one));
+        child->tcp_nodelay = tcp_nodelay;
+        child->tcp_keepalive = tcp_keepalive;
+        apply_tcp_socket_options(sockfd, tcp_nodelay, &tcp_keepalive);
         child->os->tcp_sockfd = sockfd;
       }
     }
@@ -590,8 +726,17 @@ msocket_t *msocket_accept(msocket_t *self, msocket_t *child)
       }
       else
       {
+        bool tcp_nodelay = true;
+        msocket_tcp_keepalive_t tcp_keepalive;
+        msocket_os_mutex_lock(self->os);
+        tcp_nodelay = self->tcp_nodelay;
+        tcp_keepalive = self->tcp_keepalive;
+        msocket_os_mutex_unlock(self->os);
+
         child->stream_info.port = ntohs(cli_addr.sin_port);
-        setsockopt(sockfd, IPPROTO_TCP, TCP_NODELAY, OS_SOCKOPT_CAST(&one), sizeof(one));
+        child->tcp_nodelay = tcp_nodelay;
+        child->tcp_keepalive = tcp_keepalive;
+        apply_tcp_socket_options(sockfd, tcp_nodelay, &tcp_keepalive);
         child->os->tcp_sockfd = sockfd;
       }
     }
@@ -672,7 +817,6 @@ msocket_error_t msocket_connect(msocket_t *self, const char *addr, uint16_t port
   }
 
   os_socket_t sockfd;
-  int one = 1;
   int rc;
 
   if (self->address_family == MSOCKET_ADDR_INET6)
@@ -718,7 +862,13 @@ msocket_error_t msocket_connect(msocket_t *self, const char *addr, uint16_t port
     return MSOCKET_SOCKET_ERROR;
   }
 
-  setsockopt(sockfd, IPPROTO_TCP, TCP_NODELAY, OS_SOCKOPT_CAST(&one), sizeof(one));
+  bool tcp_nodelay = true;
+  msocket_tcp_keepalive_t tcp_keepalive;
+  msocket_os_mutex_lock(self->os);
+  tcp_nodelay = self->tcp_nodelay;
+  tcp_keepalive = self->tcp_keepalive;
+  msocket_os_mutex_unlock(self->os);
+  apply_tcp_socket_options(sockfd, tcp_nodelay, &tcp_keepalive);
   strncpy(self->stream_info.addr, addr, MSOCKET_ADDRSTRLEN - 1);
   self->stream_info.port = port;
   self->os->tcp_sockfd = sockfd;
@@ -1190,6 +1340,20 @@ static void msocket_timeout_reset(msocket_t *self)
   {
     self->inactivity_ms = 0u;
     self->inactivity_call_ms = TIMEOUT_CALL_INTERVAL_MS;
+  }
+}
+
+static bool is_tcp_address_family(uint8_t address_family)
+{
+  return (address_family == MSOCKET_ADDR_INET) || (address_family == MSOCKET_ADDR_INET6);
+}
+
+static void apply_tcp_socket_options(os_socket_t sockfd, bool tcp_nodelay, const msocket_tcp_keepalive_t *keepalive)
+{
+  (void)msocket_os_apply_tcp_nodelay(sockfd, tcp_nodelay);
+  if ((keepalive != NULL) && keepalive->enable)
+  {
+    (void)msocket_os_apply_tcp_keepalive(sockfd, keepalive);
   }
 }
 
@@ -1783,7 +1947,6 @@ msocket_error_t msocket_connect_tls(
   }
 
   os_socket_t sockfd;
-  int one = 1;
   int rc;
 
   if (self->address_family == MSOCKET_ADDR_INET6)
@@ -1834,7 +1997,13 @@ msocket_error_t msocket_connect_tls(
     return MSOCKET_SOCKET_ERROR;
   }
 
-  setsockopt(sockfd, IPPROTO_TCP, TCP_NODELAY, OS_SOCKOPT_CAST(&one), sizeof(one));
+  bool tcp_nodelay = true;
+  msocket_tcp_keepalive_t tcp_keepalive;
+  msocket_os_mutex_lock(self->os);
+  tcp_nodelay = self->tcp_nodelay;
+  tcp_keepalive = self->tcp_keepalive;
+  msocket_os_mutex_unlock(self->os);
+  apply_tcp_socket_options(sockfd, tcp_nodelay, &tcp_keepalive);
   strncpy(self->stream_info.addr, addr, MSOCKET_ADDRSTRLEN - 1);
   self->stream_info.port = port;
   self->os->tcp_sockfd = sockfd;

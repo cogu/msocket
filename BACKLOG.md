@@ -32,7 +32,7 @@ The I/O readiness loop in [msocket_common.c](source/msocket_common.c) already se
 
 Retries after EINTR are immediate, however. Test CPU usage, inactivity accounting, and shutdown responsiveness under repeated interruptions before deciding whether additional pacing or deadline-based accounting is needed. A signal-storm CPU-spin vulnerability has not been demonstrated.
 
-## 5. TCP_NODELAY should be optional
+## 5. TCP_NODELAY should be optional (Completed)
 
 In msocket, all TCP sockets are automatically using TCP_NODELAY. This feature should be optional using a setting or config.
 
@@ -40,7 +40,7 @@ In msocket, all TCP sockets are automatically using TCP_NODELAY. This feature sh
 
 The MSOCKET_STATE_ACCEPTING doesn't serve any purpose except for debugging. It should be removed.
 
-## 7. Binding TCP address
+## 7. Binding TCP address (Completed)
 
 Currently, TCP server listens on all interfaces. Add support for selecting what interfaces to bind to.
 
@@ -57,7 +57,7 @@ In `io_task()` in [msocket_common.c](source/msocket_common.c), when `msocket_tls
 
 - Let `msocket_common_on_disconnected()` perform the `MSOCKET_STATE_CLOSING` transition so `stream_disconnected` fires consistently on TLS handshake failure (aligned with Item 1).
 
-## 10. Optional OS-level TCP keepalive
+## 10. Optional OS-level TCP keepalive (Completed)
 
 Accepted and connected TCP sockets do not currently enable `SO_KEEPALIVE`. When a remote peer crashes or loses network connectivity without sending FIN/RST, the TCP connection can stay half-open indefinitely.
 

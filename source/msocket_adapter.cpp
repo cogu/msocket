@@ -398,8 +398,8 @@ int TcpServer::start(std::uint16_t tcp_port, const char *address)
   {
     return -1;
   }
-  msocket_server_start(m_server, address, 0u, tcp_port);
-  return 0;
+  msocket_error_t rc = msocket_server_start_tcp(m_server, address, tcp_port);
+  return (rc == MSOCKET_NO_ERROR) ? 0 : -1;
 }
 
 int TcpServer::start_unix(const char *socket_path)

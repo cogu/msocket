@@ -918,6 +918,182 @@ static void test_msocket_server_accept_persistent_eperm_backs_off_and_shuts_down
   MUTEX_DESTROY(m_accept_fault_lock);
 }
 
+typedef struct server_opt_capture_tag
+{
+  msocket_sem_t *sem;
+  bool accepted_nodelay;
+  int sock_nodelay;
+  int sock_keepalive;
+  int sock_keepidle;
+  int sock_keepintvl;
+  int sock_keepcnt;
+} server_opt_capture_t;
+
+static bool wait_sem(msocket_sem_t *sem, uint32_t timeout_ms)
+{
+  uint64_t const start = msocket_monotonic_time_ms();
+  while ((msocket_monotonic_time_ms() - start) < (uint64_t)timeout_ms)
+  {
+    if (msocket_sem_test(sem) > 0)
+    {
+      return true;
+    }
+    msocket_sleep_ms(10u);
+  }
+  return msocket_sem_test(sem) > 0;
+}
+
+static void on_server_accept_capture_opts(void *arg, msocket_server_t *srv, void *socket)
+{
+  (void)srv;
+  server_opt_capture_t *cap = (server_opt_capture_t *)arg;
+  msocket_t *child = (msocket_t *)socket;
+  if ((cap != NULL) && (child != NULL))
+  {
+    OS_SOCK_LEN_T len = (OS_SOCK_LEN_T)sizeof(int);
+    cap->accepted_nodelay = msocket_get_tcp_nodelay(child);
+    (void)getsockopt(child->os->tcp_sockfd, IPPROTO_TCP, TCP_NODELAY, (char *)&cap->sock_nodelay, &len);
+    len = (OS_SOCK_LEN_T)sizeof(int);
+    (void)getsockopt(child->os->tcp_sockfd, SOL_SOCKET, SO_KEEPALIVE, (char *)&cap->sock_keepalive, &len);
+#if defined(TCP_KEEPIDLE)
+    len = (OS_SOCK_LEN_T)sizeof(int);
+    (void)getsockopt(child->os->tcp_sockfd, IPPROTO_TCP, TCP_KEEPIDLE, (char *)&cap->sock_keepidle, &len);
+#endif
+#if defined(TCP_KEEPINTVL)
+    len = (OS_SOCK_LEN_T)sizeof(int);
+    (void)getsockopt(child->os->tcp_sockfd, IPPROTO_TCP, TCP_KEEPINTVL, (char *)&cap->sock_keepintvl, &len);
+#endif
+#if defined(TCP_KEEPCNT)
+    len = (OS_SOCK_LEN_T)sizeof(int);
+    (void)getsockopt(child->os->tcp_sockfd, IPPROTO_TCP, TCP_KEEPCNT, (char *)&cap->sock_keepcnt, &len);
+#endif
+    msocket_handler_t child_handler;
+    memset(&child_handler, 0, sizeof(child_handler));
+    msocket_set_handler(child, &child_handler, NULL);
+    msocket_start_io(child);
+    msocket_sem_post(cap->sem);
+  }
+}
+
+static void test_msocket_server_tcp_bind_address_and_options(CuTest *tc)
+{
+  uint16_t const port = 19935u;
+  msocket_server_t *srv = msocket_server_new(MSOCKET_ADDR_INET, NULL);
+  CuAssertPtrNotNull(tc, srv);
+
+  CuAssertTrue(tc, msocket_server_get_tcp_nodelay(srv));
+  CuAssertPtrEquals(tc, NULL, (void *)msocket_server_get_tcp_address(srv));
+
+  msocket_tcp_keepalive_t ka;
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_server_get_tcp_keepalive(srv, &ka));
+  CuAssertTrue(tc, !ka.enable);
+
+  /* Invalid bind address is rejected without mutating stored address */
+  CuAssertIntEquals(tc, MSOCKET_INVALID_ARGUMENT_ERROR, msocket_server_set_tcp_address(srv, "999.999.999.999"));
+  CuAssertPtrEquals(tc, NULL, (void *)msocket_server_get_tcp_address(srv));
+  CuAssertIntEquals(tc, MSOCKET_INVALID_ARGUMENT_ERROR, msocket_server_start_tcp(srv, "invalid-addr", port));
+
+  ka.enable = true;
+  ka.idle_s = 20u;
+  ka.interval_s = 5u;
+  ka.count = 4u;
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_server_set_tcp_nodelay(srv, false));
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_server_set_tcp_keepalive(srv, &ka));
+  CuAssertTrue(tc, !msocket_server_get_tcp_nodelay(srv));
+
+  server_opt_capture_t cap;
+  memset(&cap, 0, sizeof(cap));
+  cap.sock_nodelay = -1;
+  cap.sem = msocket_sem_new(0u);
+  CuAssertPtrNotNull(tc, cap.sem);
+
+  msocket_handler_t handler;
+  memset(&handler, 0, sizeof(handler));
+  handler.stream_accept = on_server_accept_capture_opts;
+  msocket_server_set_handler(srv, &handler, &cap);
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_server_start_tcp(srv, "127.0.0.1", port));
+  CuAssertStrEquals(tc, "127.0.0.1", msocket_server_get_tcp_address(srv));
+
+  /* Verify listening socket is bound specifically to 127.0.0.1 */
+  struct sockaddr_in bound;
+  OS_SOCK_LEN_T bound_len = (OS_SOCK_LEN_T)sizeof(bound);
+  memset(&bound, 0, sizeof(bound));
+  CuAssertIntEquals(tc, 0, getsockname(srv->accept_socket->os->tcp_sockfd, (struct sockaddr *)&bound, &bound_len));
+  char addr_str[MSOCKET_ADDRSTRLEN];
+  CuAssertPtrNotNull(tc, inet_ntop(AF_INET, &bound.sin_addr, addr_str, sizeof(addr_str)));
+  CuAssertStrEquals(tc, "127.0.0.1", addr_str);
+  CuAssertIntEquals(tc, (int)port, (int)ntohs(bound.sin_port));
+
+  msocket_t *cli = msocket_new(MSOCKET_ADDR_INET);
+  CuAssertPtrNotNull(tc, cli);
+  msocket_handler_t cli_handler;
+  memset(&cli_handler, 0, sizeof(cli_handler));
+  msocket_set_handler(cli, &cli_handler, NULL);
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_connect(cli, "127.0.0.1", port));
+
+  CuAssertTrue(tc, wait_sem(cap.sem, 2000u));
+  CuAssertTrue(tc, !cap.accepted_nodelay);
+  CuAssertIntEquals(tc, 0, cap.sock_nodelay);
+  CuAssertTrue(tc, cap.sock_keepalive != 0);
+#if defined(TCP_KEEPIDLE)
+  CuAssertIntEquals(tc, 20, cap.sock_keepidle);
+#endif
+#if defined(TCP_KEEPINTVL)
+  CuAssertIntEquals(tc, 5, cap.sock_keepintvl);
+#endif
+#if defined(TCP_KEEPCNT)
+  CuAssertIntEquals(tc, 4, cap.sock_keepcnt);
+#endif
+
+  msocket_close(cli);
+  msocket_delete(cli);
+  msocket_sleep_ms(100u);
+  msocket_server_delete(srv);
+  msocket_sem_delete(cap.sem);
+}
+
+static void test_msocket_server_start_uses_addr_for_tcp_when_udp_disabled(CuTest *tc)
+{
+  uint16_t const port = 19936u;
+  msocket_server_t *srv = msocket_server_new(MSOCKET_ADDR_INET, NULL);
+  CuAssertPtrNotNull(tc, srv);
+
+  server_opt_capture_t cap;
+  memset(&cap, 0, sizeof(cap));
+  cap.sem = msocket_sem_new(0u);
+  CuAssertPtrNotNull(tc, cap.sem);
+
+  msocket_handler_t handler;
+  memset(&handler, 0, sizeof(handler));
+  handler.stream_accept = on_server_accept_capture_opts;
+  msocket_server_set_handler(srv, &handler, &cap);
+  msocket_server_start(srv, "127.0.0.1", 0u, port);
+  CuAssertPtrNotNull(tc, srv->accept_socket);
+  CuAssertStrEquals(tc, "127.0.0.1", msocket_server_get_tcp_address(srv));
+
+  struct sockaddr_in bound;
+  OS_SOCK_LEN_T bound_len = (OS_SOCK_LEN_T)sizeof(bound);
+  memset(&bound, 0, sizeof(bound));
+  CuAssertIntEquals(tc, 0, getsockname(srv->accept_socket->os->tcp_sockfd, (struct sockaddr *)&bound, &bound_len));
+  char addr_str[MSOCKET_ADDRSTRLEN];
+  CuAssertPtrNotNull(tc, inet_ntop(AF_INET, &bound.sin_addr, addr_str, sizeof(addr_str)));
+  CuAssertStrEquals(tc, "127.0.0.1", addr_str);
+
+  msocket_t *cli = msocket_new(MSOCKET_ADDR_INET);
+  CuAssertPtrNotNull(tc, cli);
+  msocket_handler_t cli_handler;
+  memset(&cli_handler, 0, sizeof(cli_handler));
+  msocket_set_handler(cli, &cli_handler, NULL);
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_connect(cli, "127.0.0.1", port));
+  CuAssertTrue(tc, wait_sem(cap.sem, 2000u));
+
+  msocket_close(cli);
+  msocket_delete(cli);
+  msocket_sleep_ms(100u);
+  msocket_server_delete(srv);
+  msocket_sem_delete(cap.sem);
+}
+
 CuSuite *testsuite_msocket_server(void)
 {
   CuSuite *suite = CuSuiteNew();
@@ -931,6 +1107,8 @@ CuSuite *testsuite_msocket_server(void)
   SUITE_ADD_TEST(suite, test_msocket_accept_preserves_errno_on_failure);
   SUITE_ADD_TEST(suite, test_msocket_server_accept_recoverable_errors_survive);
   SUITE_ADD_TEST(suite, test_msocket_server_accept_persistent_eperm_backs_off_and_shuts_down_promptly);
+  SUITE_ADD_TEST(suite, test_msocket_server_tcp_bind_address_and_options);
+  SUITE_ADD_TEST(suite, test_msocket_server_start_uses_addr_for_tcp_when_udp_disabled);
 #ifndef _WIN32
   SUITE_ADD_TEST(suite, test_msocket_server_unix_start_fd);
   SUITE_ADD_TEST(suite, test_msocket_unix_peer_credentials);

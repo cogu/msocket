@@ -1066,6 +1066,262 @@ static void test_poll_sustained_eintr_inactivity_accounting_and_prompt_shutdown(
   MUTEX_DESTROY(m_fault_lock);
 }
 
+static void test_tcp_nodelay_default_and_configurable(CuTest *tc)
+{
+  uint16_t const port_disabled = 19930u;
+  uint16_t const port_default = 19931u;
+
+  msocket_t *unix_sock = msocket_new(MSOCKET_ADDR_UNIX);
+  CuAssertPtrNotNull(tc, unix_sock);
+  CuAssertIntEquals(tc, MSOCKET_INVALID_ARGUMENT_ERROR, msocket_set_tcp_nodelay(unix_sock, false));
+  msocket_delete(unix_sock);
+
+  /* Case 1: Disabled before listen/connect, then dynamically toggled on open sockets */
+  msocket_t *srv = msocket_new(MSOCKET_ADDR_INET);
+  msocket_t *cli = msocket_new(MSOCKET_ADDR_INET);
+  CuAssertPtrNotNull(tc, srv);
+  CuAssertPtrNotNull(tc, cli);
+  CuAssertTrue(tc, msocket_get_tcp_nodelay(srv));
+  CuAssertTrue(tc, msocket_get_tcp_nodelay(cli));
+
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_set_tcp_nodelay(srv, false));
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_set_tcp_nodelay(cli, false));
+  CuAssertTrue(tc, !msocket_get_tcp_nodelay(srv));
+  CuAssertTrue(tc, !msocket_get_tcp_nodelay(cli));
+
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_listen(srv, MSOCKET_MODE_STREAM, port_disabled, "127.0.0.1"));
+  msocket_handler_t cli_handler;
+  memset(&cli_handler, 0, sizeof(cli_handler));
+  msocket_set_handler(cli, &cli_handler, NULL);
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_connect(cli, "127.0.0.1", port_disabled));
+
+  msocket_t *peer = msocket_accept(srv, NULL);
+  CuAssertPtrNotNull(tc, peer);
+  CuAssertTrue(tc, !msocket_get_tcp_nodelay(peer));
+
+  int val = -1;
+  OS_SOCK_LEN_T len = (OS_SOCK_LEN_T)sizeof(val);
+  CuAssertIntEquals(tc, 0, getsockopt(cli->os->tcp_sockfd, IPPROTO_TCP, TCP_NODELAY, (char *)&val, &len));
+  CuAssertIntEquals(tc, 0, val);
+
+  val = -1;
+  len = (OS_SOCK_LEN_T)sizeof(val);
+  CuAssertIntEquals(tc, 0, getsockopt(peer->os->tcp_sockfd, IPPROTO_TCP, TCP_NODELAY, (char *)&val, &len));
+  CuAssertIntEquals(tc, 0, val);
+
+  /* Dynamically enable TCP_NODELAY on open sockets */
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_set_tcp_nodelay(cli, true));
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_set_tcp_nodelay(peer, true));
+  CuAssertTrue(tc, msocket_get_tcp_nodelay(cli));
+  CuAssertTrue(tc, msocket_get_tcp_nodelay(peer));
+
+  val = -1;
+  len = (OS_SOCK_LEN_T)sizeof(val);
+  CuAssertIntEquals(tc, 0, getsockopt(cli->os->tcp_sockfd, IPPROTO_TCP, TCP_NODELAY, (char *)&val, &len));
+  CuAssertTrue(tc, val != 0);
+
+  val = -1;
+  len = (OS_SOCK_LEN_T)sizeof(val);
+  CuAssertIntEquals(tc, 0, getsockopt(peer->os->tcp_sockfd, IPPROTO_TCP, TCP_NODELAY, (char *)&val, &len));
+  CuAssertTrue(tc, val != 0);
+
+  msocket_close(peer);
+  msocket_delete(peer);
+  msocket_close(cli);
+  msocket_delete(cli);
+  msocket_close(srv);
+  msocket_delete(srv);
+
+  /* Case 2: Backwards-compatible default (TCP_NODELAY enabled) */
+  srv = msocket_new(MSOCKET_ADDR_INET);
+  cli = msocket_new(MSOCKET_ADDR_INET);
+  CuAssertPtrNotNull(tc, srv);
+  CuAssertPtrNotNull(tc, cli);
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_listen(srv, MSOCKET_MODE_STREAM, port_default, "127.0.0.1"));
+  msocket_set_handler(cli, &cli_handler, NULL);
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_connect(cli, "127.0.0.1", port_default));
+  peer = msocket_accept(srv, NULL);
+  CuAssertPtrNotNull(tc, peer);
+
+  val = 0;
+  len = (OS_SOCK_LEN_T)sizeof(val);
+  CuAssertIntEquals(tc, 0, getsockopt(cli->os->tcp_sockfd, IPPROTO_TCP, TCP_NODELAY, (char *)&val, &len));
+  CuAssertTrue(tc, val != 0);
+
+  val = 0;
+  len = (OS_SOCK_LEN_T)sizeof(val);
+  CuAssertIntEquals(tc, 0, getsockopt(peer->os->tcp_sockfd, IPPROTO_TCP, TCP_NODELAY, (char *)&val, &len));
+  CuAssertTrue(tc, val != 0);
+
+  msocket_close(peer);
+  msocket_delete(peer);
+  msocket_close(cli);
+  msocket_delete(cli);
+  msocket_close(srv);
+  msocket_delete(srv);
+}
+
+static void test_tcp_keepalive_configurable_and_inherited(CuTest *tc)
+{
+  uint16_t const port = 19932u;
+  msocket_tcp_keepalive_t ka;
+  memset(&ka, 0, sizeof(ka));
+
+  msocket_t *unix_sock = msocket_new(MSOCKET_ADDR_UNIX);
+  CuAssertPtrNotNull(tc, unix_sock);
+  CuAssertIntEquals(tc, MSOCKET_INVALID_ARGUMENT_ERROR, msocket_set_tcp_keepalive(unix_sock, &ka));
+  msocket_delete(unix_sock);
+
+  msocket_t *srv = msocket_new(MSOCKET_ADDR_INET);
+  msocket_t *cli = msocket_new(MSOCKET_ADDR_INET);
+  CuAssertPtrNotNull(tc, srv);
+  CuAssertPtrNotNull(tc, cli);
+
+  CuAssertIntEquals(tc, MSOCKET_INVALID_ARGUMENT_ERROR, msocket_set_tcp_keepalive(srv, NULL));
+  CuAssertIntEquals(tc, MSOCKET_INVALID_ARGUMENT_ERROR, msocket_get_tcp_keepalive(srv, NULL));
+
+  msocket_tcp_keepalive_t got;
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_get_tcp_keepalive(srv, &got));
+  CuAssertTrue(tc, !got.enable);
+  CuAssertIntEquals(tc, 0, (int)got.idle_s);
+  CuAssertIntEquals(tc, 0, (int)got.interval_s);
+  CuAssertIntEquals(tc, 0, (int)got.count);
+
+  ka.enable = true;
+  ka.idle_s = 30u;
+  ka.interval_s = 10u;
+  ka.count = 5u;
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_set_tcp_keepalive(srv, &ka));
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_set_tcp_keepalive(cli, &ka));
+
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_listen(srv, MSOCKET_MODE_STREAM, port, "127.0.0.1"));
+  msocket_handler_t cli_handler;
+  memset(&cli_handler, 0, sizeof(cli_handler));
+  msocket_set_handler(cli, &cli_handler, NULL);
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_connect(cli, "127.0.0.1", port));
+
+  msocket_t *peer = msocket_accept(srv, NULL);
+  CuAssertPtrNotNull(tc, peer);
+
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_get_tcp_keepalive(peer, &got));
+  CuAssertTrue(tc, got.enable);
+  CuAssertIntEquals(tc, 30, (int)got.idle_s);
+  CuAssertIntEquals(tc, 10, (int)got.interval_s);
+  CuAssertIntEquals(tc, 5, (int)got.count);
+
+  int val = 0;
+  OS_SOCK_LEN_T len = (OS_SOCK_LEN_T)sizeof(val);
+  CuAssertIntEquals(tc, 0, getsockopt(cli->os->tcp_sockfd, SOL_SOCKET, SO_KEEPALIVE, (char *)&val, &len));
+  CuAssertTrue(tc, val != 0);
+
+  val = 0;
+  len = (OS_SOCK_LEN_T)sizeof(val);
+  CuAssertIntEquals(tc, 0, getsockopt(peer->os->tcp_sockfd, SOL_SOCKET, SO_KEEPALIVE, (char *)&val, &len));
+  CuAssertTrue(tc, val != 0);
+
+#if defined(TCP_KEEPIDLE)
+  val = 0;
+  len = (OS_SOCK_LEN_T)sizeof(val);
+  CuAssertIntEquals(tc, 0, getsockopt(cli->os->tcp_sockfd, IPPROTO_TCP, TCP_KEEPIDLE, (char *)&val, &len));
+  CuAssertIntEquals(tc, 30, val);
+  val = 0;
+  len = (OS_SOCK_LEN_T)sizeof(val);
+  CuAssertIntEquals(tc, 0, getsockopt(peer->os->tcp_sockfd, IPPROTO_TCP, TCP_KEEPIDLE, (char *)&val, &len));
+  CuAssertIntEquals(tc, 30, val);
+#endif
+#if defined(TCP_KEEPINTVL)
+  val = 0;
+  len = (OS_SOCK_LEN_T)sizeof(val);
+  CuAssertIntEquals(tc, 0, getsockopt(peer->os->tcp_sockfd, IPPROTO_TCP, TCP_KEEPINTVL, (char *)&val, &len));
+  CuAssertIntEquals(tc, 10, val);
+#endif
+#if defined(TCP_KEEPCNT)
+  val = 0;
+  len = (OS_SOCK_LEN_T)sizeof(val);
+  CuAssertIntEquals(tc, 0, getsockopt(peer->os->tcp_sockfd, IPPROTO_TCP, TCP_KEEPCNT, (char *)&val, &len));
+  CuAssertIntEquals(tc, 5, val);
+#endif
+
+  /* Disable keepalive dynamically on open client socket */
+  ka.enable = false;
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_set_tcp_keepalive(cli, &ka));
+  val = -1;
+  len = (OS_SOCK_LEN_T)sizeof(val);
+  CuAssertIntEquals(tc, 0, getsockopt(cli->os->tcp_sockfd, SOL_SOCKET, SO_KEEPALIVE, (char *)&val, &len));
+  CuAssertIntEquals(tc, 0, val);
+
+  msocket_close(peer);
+  msocket_delete(peer);
+  msocket_close(cli);
+  msocket_delete(cli);
+  msocket_close(srv);
+  msocket_delete(srv);
+}
+
+static void test_tcp_listen_bind_address_ipv4_and_ipv6(CuTest *tc)
+{
+  uint16_t const port4 = 19933u;
+  uint16_t const port6 = 19934u;
+
+  msocket_t *srv4 = msocket_new(MSOCKET_ADDR_INET);
+  CuAssertPtrNotNull(tc, srv4);
+  CuAssertIntEquals(tc, MSOCKET_INVALID_ARGUMENT_ERROR, msocket_listen(srv4, MSOCKET_MODE_STREAM, port4, "not-an-ip"));
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_listen(srv4, MSOCKET_MODE_STREAM, port4, "127.0.0.1"));
+
+  struct sockaddr_in bound4;
+  OS_SOCK_LEN_T len4 = (OS_SOCK_LEN_T)sizeof(bound4);
+  memset(&bound4, 0, sizeof(bound4));
+  CuAssertIntEquals(tc, 0, getsockname(srv4->os->tcp_sockfd, (struct sockaddr *)&bound4, &len4));
+  char addr_str[MSOCKET_ADDRSTRLEN];
+  CuAssertPtrNotNull(tc, inet_ntop(AF_INET, &bound4.sin_addr, addr_str, sizeof(addr_str)));
+  CuAssertStrEquals(tc, "127.0.0.1", addr_str);
+  CuAssertIntEquals(tc, (int)port4, (int)ntohs(bound4.sin_port));
+
+  msocket_t *cli4 = msocket_new(MSOCKET_ADDR_INET);
+  CuAssertPtrNotNull(tc, cli4);
+  msocket_handler_t cli_handler;
+  memset(&cli_handler, 0, sizeof(cli_handler));
+  msocket_set_handler(cli4, &cli_handler, NULL);
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_connect(cli4, "127.0.0.1", port4));
+  msocket_t *peer4 = msocket_accept(srv4, NULL);
+  CuAssertPtrNotNull(tc, peer4);
+
+  msocket_close(peer4);
+  msocket_delete(peer4);
+  msocket_close(cli4);
+  msocket_delete(cli4);
+  msocket_close(srv4);
+  msocket_delete(srv4);
+
+  /* IPv6 validation and loopback bind */
+  msocket_t *srv6 = msocket_new(MSOCKET_ADDR_INET6);
+  CuAssertPtrNotNull(tc, srv6);
+  CuAssertIntEquals(tc, MSOCKET_INVALID_ARGUMENT_ERROR, msocket_listen(srv6, MSOCKET_MODE_STREAM, port6, "not-an-ip"));
+  msocket_error_t rc6 = msocket_listen(srv6, MSOCKET_MODE_STREAM, port6, "::1");
+  if (rc6 == MSOCKET_NO_ERROR)
+  {
+    struct sockaddr_in6 bound6;
+    OS_SOCK_LEN_T len6 = (OS_SOCK_LEN_T)sizeof(bound6);
+    memset(&bound6, 0, sizeof(bound6));
+    CuAssertIntEquals(tc, 0, getsockname(srv6->os->tcp_sockfd, (struct sockaddr *)&bound6, &len6));
+    CuAssertPtrNotNull(tc, inet_ntop(AF_INET6, &bound6.sin6_addr, addr_str, sizeof(addr_str)));
+    CuAssertStrEquals(tc, "::1", addr_str);
+
+    msocket_t *cli6 = msocket_new(MSOCKET_ADDR_INET6);
+    CuAssertPtrNotNull(tc, cli6);
+    msocket_set_handler(cli6, &cli_handler, NULL);
+    CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_connect(cli6, "::1", port6));
+    msocket_t *peer6 = msocket_accept(srv6, NULL);
+    CuAssertPtrNotNull(tc, peer6);
+    msocket_close(peer6);
+    msocket_delete(peer6);
+    msocket_close(cli6);
+    msocket_delete(cli6);
+  }
+  msocket_close(srv6);
+  msocket_delete(srv6);
+}
+
 CuSuite *testsuite_msocket_loopback(void)
 {
   CuSuite *suite = CuSuiteNew();
@@ -1079,6 +1335,9 @@ CuSuite *testsuite_msocket_loopback(void)
   SUITE_ADD_TEST(suite, test_recv_eintr_retries_without_disconnect);
   SUITE_ADD_TEST(suite, test_receive_resets_inactivity_timer);
   SUITE_ADD_TEST(suite, test_poll_sustained_eintr_inactivity_accounting_and_prompt_shutdown);
+  SUITE_ADD_TEST(suite, test_tcp_nodelay_default_and_configurable);
+  SUITE_ADD_TEST(suite, test_tcp_keepalive_configurable_and_inherited);
+  SUITE_ADD_TEST(suite, test_tcp_listen_bind_address_ipv4_and_ipv6);
 #if defined(MSOCKET_ENABLE_TLS)
   SUITE_ADD_TEST(suite, test_tls_handshake_failure_triggers_disconnect_once);
 #endif

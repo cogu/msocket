@@ -18,6 +18,7 @@
 #include "msocket_tls_internal.h"
 #include <assert.h>
 #include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,9 +31,10 @@
 //////////////////////////////////////////////////////////////////////////////
 // PRIVATE FUNCTION PROTOTYPES
 //////////////////////////////////////////////////////////////////////////////
+static bool is_tcp_server_family(uint8_t address_family);
 static void accept_task(void *arg);
 static void cleanup_task(void *arg);
-static void msocket_server_start_threads(msocket_server_t *self);
+static msocket_error_t msocket_server_start_threads(msocket_server_t *self);
 
 //////////////////////////////////////////////////////////////////////////////
 // PUBLIC FUNCTIONS
@@ -44,6 +46,7 @@ void msocket_server_create(msocket_server_t *self, uint8_t address_family, void 
   {
     self->tcp_port = 0u;
     self->udp_port = 0u;
+    self->tcp_addr = NULL;
     self->udp_addr = NULL;
     self->socket_path = NULL;
     self->unix_fd = -1;
@@ -54,6 +57,8 @@ void msocket_server_create(msocket_server_t *self, uint8_t address_family, void 
     memset(&self->handler_table, 0, sizeof(self->handler_table));
     self->handler_arg = NULL;
     self->address_family = address_family;
+    self->tcp_nodelay = true;
+    memset(&self->tcp_keepalive, 0, sizeof(self->tcp_keepalive));
     self->destructor = (destructor != NULL) ? destructor : msocket_vdelete;
     self->tls_server = NULL;
 
@@ -102,6 +107,11 @@ void msocket_server_destroy(msocket_server_t *self)
     COND_DESTROY(self->os->cond);
     MUTEX_DESTROY(self->os->mutex);
 
+    if (self->tcp_addr != NULL)
+    {
+      free(self->tcp_addr);
+      self->tcp_addr = NULL;
+    }
     if (self->udp_addr != NULL)
     {
       free(self->udp_addr);
@@ -160,6 +170,133 @@ void msocket_server_set_handler(msocket_server_t *self, const msocket_handler_t 
   }
 }
 
+msocket_error_t msocket_server_set_tcp_address(msocket_server_t *self, const char *addr)
+{
+  if ((self == NULL) || !is_tcp_server_family(self->address_family))
+  {
+    return MSOCKET_INVALID_ARGUMENT_ERROR;
+  }
+  if ((addr == NULL) || (addr[0] == '\0'))
+  {
+    if (self->tcp_addr != NULL)
+    {
+      free(self->tcp_addr);
+      self->tcp_addr = NULL;
+    }
+    return MSOCKET_NO_ERROR;
+  }
+  if (self->address_family == MSOCKET_ADDR_INET6)
+  {
+    struct in6_addr tmp6;
+    if (inet_pton(AF_INET6, addr, &tmp6) != 1)
+    {
+      return MSOCKET_INVALID_ARGUMENT_ERROR;
+    }
+  }
+  else
+  {
+    struct in_addr tmp4;
+    if (inet_pton(AF_INET, addr, &tmp4) != 1)
+    {
+      return MSOCKET_INVALID_ARGUMENT_ERROR;
+    }
+  }
+  size_t len = strlen(addr) + 1u;
+  char *copy = (char *)malloc(len);
+  if (copy == NULL)
+  {
+    return MSOCKET_MEM_ERROR;
+  }
+  memcpy(copy, addr, len);
+  if (self->tcp_addr != NULL)
+  {
+    free(self->tcp_addr);
+  }
+  self->tcp_addr = copy;
+  return MSOCKET_NO_ERROR;
+}
+
+const char *msocket_server_get_tcp_address(const msocket_server_t *self)
+{
+  if (self == NULL)
+  {
+    return NULL;
+  }
+  return self->tcp_addr;
+}
+
+msocket_error_t msocket_server_set_tcp_nodelay(msocket_server_t *self, bool enable)
+{
+  if ((self == NULL) || (self->os == NULL) || !is_tcp_server_family(self->address_family))
+  {
+    return MSOCKET_INVALID_ARGUMENT_ERROR;
+  }
+  MUTEX_LOCK(self->os->mutex);
+  if (self->accept_socket != NULL)
+  {
+    msocket_error_t rc = msocket_set_tcp_nodelay(self->accept_socket, enable);
+    if (rc != MSOCKET_NO_ERROR)
+    {
+      MUTEX_UNLOCK(self->os->mutex);
+      return rc;
+    }
+  }
+  self->tcp_nodelay = enable;
+  MUTEX_UNLOCK(self->os->mutex);
+  return MSOCKET_NO_ERROR;
+}
+
+bool msocket_server_get_tcp_nodelay(const msocket_server_t *self)
+{
+  if ((self == NULL) || (self->os == NULL))
+  {
+    return false;
+  }
+  MUTEX_LOCK(self->os->mutex);
+  bool value = self->tcp_nodelay;
+  MUTEX_UNLOCK(self->os->mutex);
+  return value;
+}
+
+msocket_error_t msocket_server_set_tcp_keepalive(msocket_server_t *self, const msocket_tcp_keepalive_t *config)
+{
+  if ((self == NULL) || (self->os == NULL) || (config == NULL) || !is_tcp_server_family(self->address_family))
+  {
+    return MSOCKET_INVALID_ARGUMENT_ERROR;
+  }
+  if (config->enable &&
+    ((config->idle_s > (uint32_t)INT_MAX) || (config->interval_s > (uint32_t)INT_MAX) ||
+      (config->count > (uint32_t)INT_MAX)))
+  {
+    return MSOCKET_INVALID_ARGUMENT_ERROR;
+  }
+  MUTEX_LOCK(self->os->mutex);
+  if (self->accept_socket != NULL)
+  {
+    msocket_error_t rc = msocket_set_tcp_keepalive(self->accept_socket, config);
+    if (rc != MSOCKET_NO_ERROR)
+    {
+      MUTEX_UNLOCK(self->os->mutex);
+      return rc;
+    }
+  }
+  self->tcp_keepalive = *config;
+  MUTEX_UNLOCK(self->os->mutex);
+  return MSOCKET_NO_ERROR;
+}
+
+msocket_error_t msocket_server_get_tcp_keepalive(const msocket_server_t *self, msocket_tcp_keepalive_t *config)
+{
+  if ((self == NULL) || (self->os == NULL) || (config == NULL))
+  {
+    return MSOCKET_INVALID_ARGUMENT_ERROR;
+  }
+  MUTEX_LOCK(self->os->mutex);
+  *config = self->tcp_keepalive;
+  MUTEX_UNLOCK(self->os->mutex);
+  return MSOCKET_NO_ERROR;
+}
+
 void msocket_server_start(msocket_server_t *self, const char *udp_addr, uint16_t udp_port, uint16_t tcp_port)
 {
   if (self != NULL)
@@ -167,17 +304,50 @@ void msocket_server_start(msocket_server_t *self, const char *udp_addr, uint16_t
     self->tcp_port = tcp_port;
     self->udp_port = udp_port;
     self->unix_fd = -1;
-    if (udp_addr != NULL)
+    if ((udp_port == 0u) && (tcp_port != 0u) && (udp_addr != NULL) && (udp_addr[0] != '\0') && (self->tcp_addr == NULL))
     {
-      size_t len = strlen(udp_addr) + 1u;
-      self->udp_addr = (char *)malloc(len);
-      if (self->udp_addr != NULL)
+      if (msocket_server_set_tcp_address(self, udp_addr) != MSOCKET_NO_ERROR)
       {
-        memcpy(self->udp_addr, udp_addr, len);
+        fprintf(stderr, "[MSOCKET_SERVER] Invalid TCP bind address: %s\n", udp_addr);
+        return;
       }
     }
-    msocket_server_start_threads(self);
+    else if (udp_addr != NULL)
+    {
+      size_t len = strlen(udp_addr) + 1u;
+      char *copy = (char *)malloc(len);
+      if (copy != NULL)
+      {
+        memcpy(copy, udp_addr, len);
+        if (self->udp_addr != NULL)
+        {
+          free(self->udp_addr);
+        }
+        self->udp_addr = copy;
+      }
+    }
+    (void)msocket_server_start_threads(self);
   }
+}
+
+msocket_error_t msocket_server_start_tcp(msocket_server_t *self, const char *tcp_addr, uint16_t tcp_port)
+{
+  if ((self == NULL) || (tcp_port == 0u) || !is_tcp_server_family(self->address_family))
+  {
+    return MSOCKET_INVALID_ARGUMENT_ERROR;
+  }
+  if (tcp_addr != NULL)
+  {
+    msocket_error_t rc = msocket_server_set_tcp_address(self, tcp_addr);
+    if (rc != MSOCKET_NO_ERROR)
+    {
+      return rc;
+    }
+  }
+  self->tcp_port = tcp_port;
+  self->udp_port = 0u;
+  self->unix_fd = -1;
+  return msocket_server_start_threads(self);
 }
 
 void msocket_server_unix_start(msocket_server_t *self, const char *socket_path)
@@ -193,7 +363,7 @@ void msocket_server_unix_start(msocket_server_t *self, const char *socket_path)
     {
       memcpy(self->socket_path, socket_path, len);
     }
-    msocket_server_start_threads(self);
+    (void)msocket_server_start_threads(self);
   }
 }
 
@@ -204,7 +374,7 @@ void msocket_server_unix_start_fd(msocket_server_t *self, int fd)
     self->tcp_port = 0u;
     self->udp_port = 0u;
     self->unix_fd = fd;
-    msocket_server_start_threads(self);
+    (void)msocket_server_start_threads(self);
   }
 }
 
@@ -217,7 +387,7 @@ void msocket_server_vsock_start(msocket_server_t *self, uint32_t cid, uint32_t p
     self->unix_fd = -1;
     self->vsock_cid = cid;
     self->vsock_port = port;
-    msocket_server_start_threads(self);
+    (void)msocket_server_start_threads(self);
   }
 }
 
@@ -225,7 +395,7 @@ msocket_error_t msocket_server_start_tls(
   msocket_server_t *self, uint16_t tcp_port, const struct msocket_tls_config_tag *tls_config)
 {
 #if defined(MSOCKET_ENABLE_TLS)
-  if (self == NULL || tls_config == NULL)
+  if ((self == NULL) || (tls_config == NULL) || (tcp_port == 0u) || !is_tcp_server_family(self->address_family))
   {
     return MSOCKET_INVALID_ARGUMENT_ERROR;
   }
@@ -234,7 +404,16 @@ msocket_error_t msocket_server_start_tls(
   {
     return MSOCKET_TLS_ERROR;
   }
-  msocket_server_start(self, NULL, 0, tcp_port);
+  self->tcp_port = tcp_port;
+  self->udp_port = 0u;
+  self->unix_fd = -1;
+  msocket_error_t rc = msocket_server_start_threads(self);
+  if (rc != MSOCKET_NO_ERROR)
+  {
+    msocket_tls_server_delete(self->tls_server);
+    self->tls_server = NULL;
+    return rc;
+  }
   return MSOCKET_NO_ERROR;
 #else
   (void)self;
@@ -279,12 +458,26 @@ void msocket_server_cleanup_connection(msocket_server_t *self, void *arg)
 // PRIVATE FUNCTIONS
 //////////////////////////////////////////////////////////////////////////////
 
+static bool is_tcp_server_family(uint8_t address_family)
+{
+  return (address_family == MSOCKET_ADDR_INET) || (address_family == MSOCKET_ADDR_INET6);
+}
+
 static msocket_error_t msocket_server_bind(msocket_server_t *self)
 {
   self->accept_socket = msocket_new(self->address_family);
   if (self->accept_socket == NULL)
   {
     return MSOCKET_MEM_ERROR;
+  }
+
+  if (is_tcp_server_family(self->address_family))
+  {
+    (void)msocket_set_tcp_nodelay(self->accept_socket, self->tcp_nodelay);
+    if (self->tcp_keepalive.enable)
+    {
+      (void)msocket_set_tcp_keepalive(self->accept_socket, &self->tcp_keepalive);
+    }
   }
 
   msocket_error_t rc;
@@ -302,7 +495,7 @@ static msocket_error_t msocket_server_bind(msocket_server_t *self)
 
   if (self->tcp_port != 0u)
   {
-    rc = msocket_listen(self->accept_socket, MSOCKET_MODE_STREAM, self->tcp_port, NULL);
+    rc = msocket_listen(self->accept_socket, MSOCKET_MODE_STREAM, self->tcp_port, self->tcp_addr);
     if (rc != MSOCKET_NO_ERROR)
     {
       fprintf(stderr, "[MSOCKET_SERVER] Failed to bind TCP port %u\n", self->tcp_port);
@@ -351,17 +544,25 @@ static msocket_error_t msocket_server_bind(msocket_server_t *self)
   return MSOCKET_NO_ERROR;
 }
 
-static void msocket_server_start_threads(msocket_server_t *self)
+static msocket_error_t msocket_server_start_threads(msocket_server_t *self)
 {
-  if (msocket_server_bind(self) != MSOCKET_NO_ERROR)
+  msocket_error_t rc = msocket_server_bind(self);
+  if (rc != MSOCKET_NO_ERROR)
   {
-    return;
+    return rc;
   }
   self->os->accept_thread = msocket_thread_create(accept_task, (void *)self);
+  if (self->os->accept_thread == NULL)
+  {
+    msocket_delete(self->accept_socket);
+    self->accept_socket = NULL;
+    return MSOCKET_MEM_ERROR;
+  }
   if (self->destructor != NULL)
   {
     self->os->cleanup_thread = msocket_thread_create(cleanup_task, (void *)self);
   }
+  return MSOCKET_NO_ERROR;
 }
 
 static void accept_task(void *arg)
