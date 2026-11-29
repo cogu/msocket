@@ -214,7 +214,7 @@ def test_tls_client_harness_against_python_ssl_server(
             "should-not-complete",
         )
         rc = cli_bad.wait(timeout=5.0)
-        assert rc != 0
+        assert rc == 3
         cli_bad.wait_for_event("disconnected", count=1)
     finally:
         listener.close()

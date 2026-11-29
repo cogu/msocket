@@ -69,6 +69,15 @@ def ipv6_loopback_available() -> bool:
         return False
 
 
+SANITIZER_MARKERS = (
+    "AddressSanitizer",
+    "LeakSanitizer",
+    "ThreadSanitizer",
+    "UndefinedBehaviorSanitizer",
+    "runtime error:",
+)
+
+
 class HarnessProcess:
     """Managed subprocess wrapper around msocket_test_harness with JSON-line event capture."""
 
@@ -166,6 +175,7 @@ class HarnessProcess:
         rc = self.proc.wait(timeout=timeout)
         self._stdout_thread.join(timeout=2.0)
         self._stderr_thread.join(timeout=2.0)
+        self.assert_no_sanitizer_errors()
         return rc
 
     def stop(self, timeout: float = 5.0, expect_zero: bool = True) -> int:
@@ -189,11 +199,18 @@ class HarnessProcess:
 
         self._stdout_thread.join(timeout=2.0)
         self._stderr_thread.join(timeout=2.0)
+        self.assert_no_sanitizer_errors()
         if expect_zero and rc != 0:
             raise AssertionError(
                 f"Harness exited with code {rc}.\nEvents: {self.events}\nStderr: {self.stderr_text()}"
             )
         return rc
+
+    def assert_no_sanitizer_errors(self) -> None:
+        stderr = self.stderr_text()
+        for marker in SANITIZER_MARKERS:
+            if marker in stderr:
+                raise AssertionError(f"Sanitizer diagnostic ({marker}) detected in harness stderr:\n{stderr}")
 
     def stderr_text(self) -> str:
         with self._cond:
@@ -248,12 +265,21 @@ def start_harness(harness_bin: Path):
 
     yield _start
 
+    sanitizer_errors: list[AssertionError] = []
     for proc in reversed(procs):
         if proc.proc.poll() is None:
             try:
                 proc.stop(timeout=5.0, expect_zero=False)
-            except AssertionError:
-                pass
+            except AssertionError as exc:
+                sanitizer_errors.append(exc)
+        else:
+            try:
+                proc.assert_no_sanitizer_errors()
+            except AssertionError as exc:
+                sanitizer_errors.append(exc)
+
+    if sanitizer_errors:
+        raise sanitizer_errors[0]
 
 
 @pytest.fixture(scope="session")
