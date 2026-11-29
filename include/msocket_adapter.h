@@ -122,10 +122,15 @@ public:
   void close() override;
   void set_listener(SocketListener *listener) override;
 
+  /** Enables or disables TCP_NODELAY (default true). Returns 0 on success. */
   int set_tcp_nodelay(bool enable);
+  /** Returns whether TCP_NODELAY is enabled on this socket. */
   bool get_tcp_nodelay() const;
+  /** Configures OS-level TCP keepalive parameters. Returns 0 on success. */
   int set_tcp_keepalive(const msocket_tcp_keepalive_t &config);
+  /** Configures an optional TCP connect timeout in milliseconds (0 = OS default). */
   void set_connect_timeout_ms(std::uint32_t timeout_ms);
+  /** Configures an optional cap on buffered unread RX bytes (0 = unlimited). */
   void set_max_rx_buffer_size(std::uint32_t max_bytes);
 
   msocket_t *raw_handle() const noexcept { return m_socket; }
@@ -198,9 +203,13 @@ public:
   void stop();
   void set_listener(ServerListener *listener);
 
+  /** Enables or disables TCP_NODELAY on listening and accepted sockets (default true). */
   int set_tcp_nodelay(bool enable);
+  /** Returns whether TCP_NODELAY is enabled for this server. */
   bool get_tcp_nodelay() const;
+  /** Configures OS-level TCP keepalive inherited by accepted sockets. */
   int set_tcp_keepalive(const msocket_tcp_keepalive_t &config);
+  /** Configures an optional cap on buffered unread RX bytes inherited by accepted sockets (0 = unlimited). */
   void set_max_rx_buffer_size(std::uint32_t max_bytes);
 
   msocket_server_t *raw_handle() const noexcept { return m_server; }

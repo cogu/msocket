@@ -13,11 +13,12 @@ Online documentation and API reference: **[msocket.readthedocs.io](https://msock
 
 It allows applications to register callbacks when lifecycle events occur on a socket (such as connection established, disconnected, or new data received). The `msocket` library manages the low-level details of the OS-level socket objects and background worker threads, functioning identically across Linux and Windows:
 
-* **TCP Client and Server**: Stream communication supporting IPv4 and IPv6.
-* **TLS Transport (Mbed TLS)**: Secure stream transport supporting TLS 1.2+ server and client, certificate validation, and mutual TLS (mTLS) authentication (optional).
+* **TCP Client and Server**: Stream communication supporting IPv4 and IPv6, specific interface binding, optional `TCP_NODELAY`, OS-level `SO_KEEPALIVE`, connect timeouts, and RX buffer caps.
+* **TLS Transport (Mbed TLS)**: Secure stream transport supporting TLS 1.2+ server and client, fail-closed certificate validation, mutual TLS (mTLS), and bounded handshake timeouts (optional).
 * **UDP Client and Server**: Datagram communication with support for unicast and multicast.
-* **UNIX Domain Sockets**: High-performance local inter-process communication on Linux and POSIX platforms.
-* **Event-Driven Asynchronous I/O**: Integrated worker threads monitor socket activity and dispatch connect, disconnect, and data callbacks.
+* **UNIX Domain Sockets**: High-performance local inter-process communication on Linux and POSIX platforms, including abstract sockets, systemd FD adoption, and `SO_PEERCRED` peer credentials.
+* **VSOCK**: Virtual machine host/guest communication (`AF_VSOCK`) on Linux.
+* **Event-Driven Asynchronous I/O**: Integrated `poll()`/`WSAPoll()` worker threads monitor socket activity and dispatch connect, disconnect, inactivity, and data callbacks.
 * **In-Memory Testing Framework**: Built-in mock socket implementation (`testsocket` and `testsocket_spy`) enabling unit testing of network protocols and message parsing without OS network sockets.
 * **Cross-Platform**: Native Linux (POSIX) and native Windows (WinSock2) support with clean C99 public headers that do not leak OS header baggage.
 
@@ -136,7 +137,7 @@ cmake --build build
 
 | CMake Option | Usage | Default | Description |
 |---|---|---|---|
-| `UNIT_TEST` | `-DUNIT_TEST=ON` | `OFF` | Enables building unit test executable (`msocket_unit`) |
+| `UNIT_TEST` | `-DUNIT_TEST=ON` | `OFF` | Enables building unit tests (`msocket_unit`) and integration test harnesses (`msocket_test_harness`, `msocket_cpp_harness`); registers `pytests/` via CTest when `pytest` is available (see [`pytests/README.md`](pytests/README.md)) |
 | `BUILD_EXAMPLES` | `-DBUILD_EXAMPLES=ON` | `OFF` | Enables building example executables (`echo_server`, `echo_client`) |
 | `MSOCKET_ENABLE_TLS` | `-DMSOCKET_ENABLE_TLS=ON` | `ON` | Enables TLS support via Mbed TLS (auto-disabled if Mbed TLS is not found) |
 | `MSOCKET_SANITIZERS` | `-DMSOCKET_SANITIZERS="address,undefined"` | `""` | Enables compiler sanitizers (GCC / Clang) |

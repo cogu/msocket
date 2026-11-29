@@ -96,7 +96,9 @@ stream_disconnected
 
    void on_client_disconnected(void *arg, void *socket);
 
-Invoked when a stream connection is severed, either closed by the remote peer or closed locally.
+Invoked at most once when a stream connection terminates unexpectedly — including orderly peer closure, TCP reset, I/O errors, a non-zero return from ``stream_data``, RX buffer cap overflow, or a failed/timed-out TLS handshake.
+
+Intentional local shutdown via ``msocket_close()`` transitions the socket to ``MSOCKET_STATE_CLOSING`` and does **not** invoke ``stream_disconnected``.
 
 * **``arg``**: User context pointer.
 * **``socket``**: Disconnected socket pointer.
@@ -119,9 +121,9 @@ Invoked when new stream bytes arrive in the socket's internal receive buffer.
 * **``socket``**: Receiving socket pointer.
 * **``data``**: Pointer to the continuous buffer of received bytes.
 * **``num_bytes``**: Total number of bytes available in ``data``.
-* **``consumed_bytes``**: **[Out]** The callback must set this value to the number of bytes parsed and consumed. Any remaining unconsumed bytes are retained in the internal buffer for the next invocation.
-* **``msg_size_hint``**: **[Out]** Optional hint indicating the expected total length of an incoming message. Allows the library to optimize internal buffer allocation. Set to 0 if unknown.
-* **Return Value**: Return ``MSOCKET_NO_ERROR`` (0) on success. Returning an error code will cause the library to close the connection and transition the socket to the closed state.
+* **``consumed_bytes``**: **[Out]** The callback must set this value to the number of bytes parsed and consumed (must not exceed ``num_bytes``). Any remaining unconsumed bytes are retained in the internal buffer for the next invocation.
+* **``msg_size_hint``**: **[Out]** Optional hint indicating the expected total length of an incoming message. Allows the library to optimize internal buffer allocation (subject to ``max_rx_buffer_size`` if configured). Set to 0 if unknown.
+* **Return Value**: Return ``MSOCKET_NO_ERROR`` (0) on success. Returning an error code, over-reporting ``consumed_bytes > num_bytes``, or exceeding ``max_rx_buffer_size`` invokes ``stream_disconnected`` once and closes the connection.
 
 stream_inactivity
 ~~~~~~~~~~~~~~~~~
@@ -130,7 +132,7 @@ stream_inactivity
 
    void on_client_inactivity(void *arg, void *socket, const uint32_t elapsed_ms);
 
-Periodically invoked when a stream connection remains idle with no incoming traffic.
+Periodically invoked (approximately every 1000 ms using monotonic clock accounting) when a stream connection remains idle. The inactivity timer resets on both successful receives and successful sends (``msocket_send()``).
 
 * **``arg``**: User context pointer.
 * **``socket``**: Idle socket pointer.

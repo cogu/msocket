@@ -37,8 +37,19 @@ Lifecycle Functions
 Configuration and Handlers
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 
+.. doxygenstruct:: msocket_tcp_keepalive_tag
+   :members:
+
 .. doxygenfunction:: msocket_set_handler
 .. doxygenfunction:: msocket_set_server
+.. doxygenfunction:: msocket_set_tcp_nodelay
+.. doxygenfunction:: msocket_get_tcp_nodelay
+.. doxygenfunction:: msocket_set_tcp_keepalive
+.. doxygenfunction:: msocket_get_tcp_keepalive
+.. doxygenfunction:: msocket_set_max_rx_buffer_size
+.. doxygenfunction:: msocket_get_max_rx_buffer_size
+.. doxygenfunction:: msocket_set_connect_timeout_ms
+.. doxygenfunction:: msocket_get_connect_timeout_ms
 
 Connection and I/O Operations
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -70,4 +81,5 @@ Peer Credentials and State
 
 .. doxygenfunction:: msocket_get_peer_credentials
 .. doxygenfunction:: msocket_state
+.. doxygenfunction:: msocket_is_io_thread
 .. doxygenfunction:: msocket_parse_endpoint

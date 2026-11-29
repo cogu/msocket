@@ -21,8 +21,9 @@ When initialized with ``NULL`` or :cpp:func:`msocket_vdelete` as the destructor,
    - Start background I/O on the child connection by calling :cpp:func:`msocket_start_io(child_socket) <msocket_start_io>`.
    - *Note:* Accepted child sockets are automatically cleaned up by the server upon disconnect. When the remote client disconnects, the socket's background thread automatically enqueues the raw socket to the cleanup thread for asynchronous deletion.
 
-3. Start listening with :cpp:func:`msocket_server_start` (TCP/UDP), :cpp:func:`msocket_server_start_tls` (TLS), :cpp:func:`msocket_server_unix_start` / :cpp:func:`msocket_server_unix_start_fd` (UNIX domain), or :cpp:func:`msocket_server_vsock_start` (Linux VSOCK).
-4. When stopping, destroy the server with :cpp:func:`msocket_server_destroy` or :cpp:func:`msocket_server_delete`.
+3. Optionally configure TCP bind address (:cpp:func:`msocket_server_set_tcp_address`), ``TCP_NODELAY`` (:cpp:func:`msocket_server_set_tcp_nodelay`), OS-level TCP keepalive (:cpp:func:`msocket_server_set_tcp_keepalive`), or a per-connection RX buffer cap (:cpp:func:`msocket_server_set_max_rx_buffer_size`). All socket options are inherited by accepted child sockets.
+4. Start listening with :cpp:func:`msocket_server_start_tcp` (TCP with bind address and synchronous error reporting), :cpp:func:`msocket_server_start` (TCP/UDP), :cpp:func:`msocket_server_start_tls` (TLS), :cpp:func:`msocket_server_unix_start` / :cpp:func:`msocket_server_unix_start_fd` (UNIX domain), or :cpp:func:`msocket_server_vsock_start` (Linux VSOCK).
+5. When stopping, destroy the server with :cpp:func:`msocket_server_destroy` or :cpp:func:`msocket_server_delete`.
 
 Custom Wrapper Mode
 ~~~~~~~~~~~~~~~~~~~
@@ -57,7 +58,16 @@ Configuration and Startup
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
 .. doxygenfunction:: msocket_server_set_handler
+.. doxygenfunction:: msocket_server_set_tcp_address
+.. doxygenfunction:: msocket_server_get_tcp_address
+.. doxygenfunction:: msocket_server_set_tcp_nodelay
+.. doxygenfunction:: msocket_server_get_tcp_nodelay
+.. doxygenfunction:: msocket_server_set_tcp_keepalive
+.. doxygenfunction:: msocket_server_get_tcp_keepalive
+.. doxygenfunction:: msocket_server_set_max_rx_buffer_size
+.. doxygenfunction:: msocket_server_get_max_rx_buffer_size
 .. doxygenfunction:: msocket_server_start
+.. doxygenfunction:: msocket_server_start_tcp
 .. doxygenfunction:: msocket_server_start_tls
 .. doxygenfunction:: msocket_server_unix_start
 .. doxygenfunction:: msocket_server_unix_start_fd
