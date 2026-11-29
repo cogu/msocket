@@ -115,28 +115,32 @@
       "name": "clang-test",
       "configurePreset": "clang-test",
       "targets": [
-        "msocket_unit"
+        "msocket_unit",
+        "msocket_test_harness"
       ]
     },
     {
       "name": "clang-asan",
       "configurePreset": "clang-asan",
       "targets": [
-        "msocket_unit"
+        "msocket_unit",
+        "msocket_test_harness"
       ]
     },
     {
       "name": "clang-tsan",
       "configurePreset": "clang-tsan",
       "targets": [
-        "msocket_unit"
+        "msocket_unit",
+        "msocket_test_harness"
       ]
     },
     {
       "name": "clang-tidy",
       "configurePreset": "clang-tidy",
       "targets": [
-        "msocket_unit"
+        "msocket_unit",
+        "msocket_test_harness"
       ]
     },
     {
@@ -151,7 +155,8 @@
       "name": "gcc-test",
       "configurePreset": "gcc-test",
       "targets": [
-        "msocket_unit"
+        "msocket_unit",
+        "msocket_test_harness"
       ]
     }
   ],

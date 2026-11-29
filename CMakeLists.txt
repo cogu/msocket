@@ -182,6 +182,18 @@ target_include_directories(msocket_adapter
 
 ### Tests
 if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
+    find_program(PYTEST_EXECUTABLE
+        NAMES pytest pytest.exe
+        HINTS
+            "${CMAKE_CURRENT_SOURCE_DIR}/.venv/bin"
+            "${CMAKE_CURRENT_SOURCE_DIR}/.venv/Scripts"
+            "$ENV{VIRTUAL_ENV}/bin"
+            "$ENV{VIRTUAL_ENV}/Scripts"
+    )
+    if(PYTEST_EXECUTABLE)
+        message(STATUS "Found pytest: ${PYTEST_EXECUTABLE}")
+    endif()
+
     if(UNIT_TEST)
         target_compile_definitions(msocket PUBLIC MSOCKET_UNIT_TEST)
         enable_testing()

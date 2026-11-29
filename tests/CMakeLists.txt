@@ -23,3 +23,22 @@ set_tests_properties(msocket_unit PROPERTIES
     PASS_REGULAR_EXPRESSION "OK \\([0-9]+ tests\\)"
     LABELS "unit"
 )
+
+add_executable(msocket_test_harness msocket_test_harness.c)
+target_link_libraries(msocket_test_harness PRIVATE msocket adt ${PLATFORM_LIBS})
+target_include_directories(msocket_test_harness PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../include
+    ${CMAKE_CURRENT_SOURCE_DIR}/../source
+    ${ADT_DIR}/include
+)
+
+if(PYTEST_EXECUTABLE)
+    add_test(NAME msocket_integration
+        COMMAND "${PYTEST_EXECUTABLE}" "-v"
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+    )
+    set_tests_properties(msocket_integration PROPERTIES
+        ENVIRONMENT "MSOCKET_BUILD_DIR=${CMAKE_BINARY_DIR}"
+        LABELS "integration"
+    )
+endif()

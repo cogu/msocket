@@ -20,6 +20,7 @@
 #include "msocket_internal.h"
 #include <errno.h>
 #include <limits.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -178,10 +179,17 @@ msocket_error_t msocket_os_unix_listen(msocket_t *self, const char *socket_path)
 
   memset(&saddr, 0, sizeof(saddr));
   saddr.sun_family = AF_UNIX;
+  socklen_t addr_len = (socklen_t)sizeof(saddr);
   if (*socket_path == '\0')
   {
-    *saddr.sun_path = '\0';
-    strncpy(saddr.sun_path + 1, socket_path + 1, sizeof(saddr.sun_path) - 2);
+    size_t name_len = strlen(socket_path + 1);
+    if (name_len > (sizeof(saddr.sun_path) - 1u))
+    {
+      name_len = sizeof(saddr.sun_path) - 1u;
+    }
+    saddr.sun_path[0] = '\0';
+    memcpy(saddr.sun_path + 1, socket_path + 1, name_len);
+    addr_len = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + 1u + name_len);
   }
   else
   {
@@ -196,7 +204,7 @@ msocket_error_t msocket_os_unix_listen(msocket_t *self, const char *socket_path)
   }
 
   setsockopt(sockunix, SOL_SOCKET, SO_REUSEADDR, (const void *)&one, sizeof(one));
-  rc = bind(sockunix, (struct sockaddr *)&saddr, sizeof(saddr));
+  rc = bind(sockunix, (struct sockaddr *)&saddr, addr_len);
   if (rc < 0)
   {
     close(sockunix);
@@ -239,17 +247,24 @@ msocket_error_t msocket_os_unix_connect(msocket_t *self, const char *socket_path
 
   memset(&saddr, 0, sizeof(saddr));
   saddr.sun_family = AF_UNIX;
+  socklen_t addr_len = (socklen_t)sizeof(saddr);
   if (*socket_path == '\0')
   {
-    *saddr.sun_path = '\0';
-    strncpy(saddr.sun_path + 1, socket_path + 1, sizeof(saddr.sun_path) - 2);
+    size_t name_len = strlen(socket_path + 1);
+    if (name_len > (sizeof(saddr.sun_path) - 1u))
+    {
+      name_len = sizeof(saddr.sun_path) - 1u;
+    }
+    saddr.sun_path[0] = '\0';
+    memcpy(saddr.sun_path + 1, socket_path + 1, name_len);
+    addr_len = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + 1u + name_len);
   }
   else
   {
     strncpy(saddr.sun_path, socket_path, sizeof(saddr.sun_path) - 1);
   }
 
-  int rc = connect(sockfd, (struct sockaddr *)&saddr, sizeof(saddr));
+  int rc = connect(sockfd, (struct sockaddr *)&saddr, addr_len);
   if (rc < 0)
   {
     close(sockfd);
