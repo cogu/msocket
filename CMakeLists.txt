@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.28)
 
-project(msocket LANGUAGES C CXX VERSION 2.1.1)
+project(msocket LANGUAGES C CXX VERSION 2.1.2)
 
 set(CMAKE_DISABLE_IN_SOURCE_BUILD ON)
 set(CMAKE_DISABLE_SOURCE_CHANGES ON)

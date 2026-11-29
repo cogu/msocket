@@ -12,7 +12,7 @@ import subprocess
 project = 'msocket'
 copyright = '2026, Conny Gustafsson'
 author = 'Conny Gustafsson'
-release = '2.1.1'
+release = '2.1.2'
 
 # -- General configuration ---------------------------------------------------
 
