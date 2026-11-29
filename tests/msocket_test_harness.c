@@ -64,6 +64,7 @@ typedef struct harness_config_tag
   const char *tls_cert;
   const char *tls_key;
   bool require_client_cert;
+  uint32_t tls_handshake_timeout_ms;
   bool tcp_nodelay;
   msocket_tcp_keepalive_t tcp_keepalive;
   bool error_on_data;
@@ -369,6 +370,13 @@ static bool parse_args(int argc, char **argv, harness_config_t *cfg)
     {
       cfg->require_client_cert = true;
     }
+    else if ((strcmp(arg, "--tls-handshake-timeout") == 0) && ((i + 1) < argc))
+    {
+      if (!parse_u32(argv[++i], &cfg->tls_handshake_timeout_ms))
+      {
+        return false;
+      }
+    }
     else if (strcmp(arg, "--no-nodelay") == 0)
     {
       cfg->tcp_nodelay = false;
@@ -470,6 +478,10 @@ static void build_tls_config(const harness_config_t *cfg, msocket_tls_config_t *
     }
   }
   msocket_tls_config_set_require_client_cert(tls_cfg, cfg->require_client_cert);
+  if (cfg->tls_handshake_timeout_ms > 0u)
+  {
+    msocket_tls_config_set_handshake_timeout_ms(tls_cfg, cfg->tls_handshake_timeout_ms);
+  }
 #else
   (void)cfg;
   memset(tls_cfg, 0, sizeof(*tls_cfg));

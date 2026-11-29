@@ -39,17 +39,21 @@ typedef struct msocket_tls_server_tag msocket_tls_server_t;
 struct msocket_tls_client_tag;
 typedef struct msocket_tls_client_tag msocket_tls_client_t;
 
+/** Default TLS handshake timeout in milliseconds (5 seconds). */
+#define MSOCKET_TLS_DEFAULT_HANDSHAKE_TIMEOUT_MS 5000u
+
 /**
  * TLS and mutual TLS (mTLS) configuration parameters.
  */
 struct msocket_tls_config_tag
 {
-  char *ca_cert_path;       /**< Path to trusted CA certificate file (PEM format). */
-  char *server_cert_path;   /**< Path to server certificate file (PEM format). */
-  char *server_key_path;    /**< Path to server private key file (PEM format). */
-  char *client_cert_path;   /**< Path to client certificate file (PEM format, for mTLS). */
-  char *client_key_path;    /**< Path to client private key file (PEM format, for mTLS). */
-  bool require_client_cert; /**< True to require and verify client certificates (mTLS). */
+  char *ca_cert_path;            /**< Path to trusted CA certificate file (PEM format). */
+  char *server_cert_path;        /**< Path to server certificate file (PEM format). */
+  char *server_key_path;         /**< Path to server private key file (PEM format). */
+  char *client_cert_path;        /**< Path to client certificate file (PEM format, for mTLS). */
+  char *client_key_path;         /**< Path to client private key file (PEM format, for mTLS). */
+  bool require_client_cert;      /**< True to require and verify client certificates (mTLS). */
+  uint32_t handshake_timeout_ms; /**< Handshake timeout in ms (0 = MSOCKET_TLS_DEFAULT_HANDSHAKE_TIMEOUT_MS). */
 };
 
 //////////////////////////////////////////////////////////////////////////////
@@ -122,6 +126,17 @@ msocket_error_t msocket_tls_config_set_client_cert(
  * @param require True to require and verify client certificates against the configured CA.
  */
 void msocket_tls_config_set_require_client_cert(msocket_tls_config_t *self, bool require);
+
+/**
+ * Configures the TLS handshake timeout in milliseconds.
+ *
+ * Defaults to MSOCKET_TLS_DEFAULT_HANDSHAKE_TIMEOUT_MS (5000 ms).
+ * Passing 0 resets to the default timeout.
+ *
+ * @param self Pointer to msocket_tls_config_t instance.
+ * @param timeout_ms Maximum duration allowed for the TLS handshake in milliseconds.
+ */
+void msocket_tls_config_set_handshake_timeout_ms(msocket_tls_config_t *self, uint32_t timeout_ms);
 
 #ifdef __cplusplus
 }

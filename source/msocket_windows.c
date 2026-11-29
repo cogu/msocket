@@ -295,3 +295,5 @@ msocket_error_t msocket_os_apply_tcp_keepalive(os_socket_t sockfd, const msocket
 #endif
   return MSOCKET_NO_ERROR;
 }
+
+void msocket_os_set_cloexec(os_socket_t fd) { (void)fd; }

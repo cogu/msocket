@@ -11,6 +11,9 @@
 
 #include "msocket.h"
 #include "msocket_internal.h"
+#if defined(MSOCKET_ENABLE_TLS)
+# include "msocket_tls_internal.h"
+#endif
 #include "test_common.h"
 #include <errno.h>
 #include <string.h>
@@ -1322,6 +1325,175 @@ static void test_tcp_listen_bind_address_ipv4_and_ipv6(CuTest *tc)
   msocket_delete(srv6);
 }
 
+#if defined(MSOCKET_ENABLE_TLS)
+static void test_tls_config_fails_closed_on_bad_or_missing_certs(CuTest *tc)
+{
+  msocket_tls_config_t cfg;
+  msocket_tls_config_create(&cfg);
+  CuAssertIntEquals(tc, (int)MSOCKET_TLS_DEFAULT_HANDSHAKE_TIMEOUT_MS, (int)cfg.handshake_timeout_ms);
+
+  /* Setting CA cert and then clearing with NULL works cleanly */
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_tls_config_set_ca_cert(&cfg, "/nonexistent/ca.pem"));
+  CuAssertPtrNotNull(tc, cfg.ca_cert_path);
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_tls_config_set_ca_cert(&cfg, NULL));
+  CuAssertPtrEquals(tc, NULL, cfg.ca_cert_path);
+
+  /* Server mTLS without CA fails closed */
+  msocket_tls_config_set_require_client_cert(&cfg, true);
+  CuAssertIntEquals(
+    tc, MSOCKET_NO_ERROR, msocket_tls_config_set_server_cert(&cfg, "/nonexistent/srv.crt", "/nonexistent/srv.key"));
+  CuAssertPtrEquals(tc, NULL, msocket_tls_server_new(&cfg));
+
+  /* Client with nonexistent CA fails closed */
+  msocket_tls_config_destroy(&cfg);
+  msocket_tls_config_create(&cfg);
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_tls_config_set_ca_cert(&cfg, "/nonexistent/ca.pem"));
+  CuAssertPtrEquals(tc, NULL, msocket_tls_client_new(&cfg));
+
+  /* Client with nonexistent client cert/key fails closed */
+  msocket_tls_config_destroy(&cfg);
+  msocket_tls_config_create(&cfg);
+  CuAssertIntEquals(
+    tc, MSOCKET_NO_ERROR, msocket_tls_config_set_client_cert(&cfg, "/nonexistent/cli.crt", "/nonexistent/cli.key"));
+  CuAssertPtrEquals(tc, NULL, msocket_tls_client_new(&cfg));
+
+  /* Client with half-specified cert/key fails closed */
+  msocket_tls_config_destroy(&cfg);
+  msocket_tls_config_create(&cfg);
+  cfg.client_cert_path = (char *)malloc(16u);
+  CuAssertPtrNotNull(tc, cfg.client_cert_path);
+  memcpy(cfg.client_cert_path, "/tmp/only.crt", 14u);
+  CuAssertPtrEquals(tc, NULL, msocket_tls_client_new(&cfg));
+
+  msocket_tls_config_destroy(&cfg);
+}
+#endif
+
+static msocket_error_t on_self_close_stream_data(void *arg, void *socket, const uint8_t *data, const uint32_t num_bytes,
+  uint32_t *consumed_bytes, uint32_t *msg_size_hint)
+{
+  (void)data;
+  (void)msg_size_hint;
+  batch2_ctx_t *ctx = (batch2_ctx_t *)arg;
+  msocket_t *sock = (msocket_t *)socket;
+  *consumed_bytes = num_bytes;
+  msocket_close(sock);
+  if (ctx != NULL)
+  {
+    msocket_sem_post(ctx->sem_data);
+  }
+  return MSOCKET_NO_ERROR;
+}
+
+static void test_close_from_callback_terminates_connection_without_deadlock(CuTest *tc)
+{
+  uint16_t const port = 19940u;
+  batch2_ctx_t srv_ctx;
+  batch2_ctx_t cli_ctx;
+  batch2_ctx_init(&srv_ctx);
+  batch2_ctx_init(&cli_ctx);
+
+  msocket_t *srv = msocket_new(MSOCKET_ADDR_INET);
+  msocket_t *cli = msocket_new(MSOCKET_ADDR_INET);
+  CuAssertPtrNotNull(tc, srv);
+  CuAssertPtrNotNull(tc, cli);
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_listen(srv, MSOCKET_MODE_STREAM, port, "127.0.0.1"));
+
+  msocket_handler_t cli_handler;
+  memset(&cli_handler, 0, sizeof(cli_handler));
+  cli_handler.stream_disconnected = batch2_on_disconnected;
+  msocket_set_handler(cli, &cli_handler, &cli_ctx);
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_connect(cli, "127.0.0.1", port));
+
+  msocket_t *peer = msocket_accept(srv, NULL);
+  CuAssertPtrNotNull(tc, peer);
+  msocket_handler_t peer_handler;
+  memset(&peer_handler, 0, sizeof(peer_handler));
+  peer_handler.stream_data = on_self_close_stream_data;
+  peer_handler.stream_disconnected = batch2_on_disconnected;
+  msocket_set_handler(peer, &peer_handler, &srv_ctx);
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_start_io(peer));
+
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_send(cli, "close-me", 8u));
+  CuAssertTrue(tc, wait_sem(srv_ctx.sem_data, 100));
+  /* Client must observe peer EOF/disconnect promptly without hanging */
+  CuAssertTrue(tc, wait_sem(cli_ctx.sem_disconnected, 100));
+
+  /* Intentional self-close from callback must not fire stream_disconnected on peer */
+  MUTEX_LOCK(srv_ctx.lock);
+  int const srv_disc = srv_ctx.disconnect_count;
+  MUTEX_UNLOCK(srv_ctx.lock);
+  CuAssertIntEquals(tc, 0, srv_disc);
+
+  msocket_close(peer);
+  msocket_delete(peer);
+  msocket_close(cli);
+  msocket_delete(cli);
+  msocket_close(srv);
+  msocket_delete(srv);
+  batch2_ctx_destroy(&srv_ctx);
+  batch2_ctx_destroy(&cli_ctx);
+}
+
+static void test_send_to_validates_address_and_payload(CuTest *tc)
+{
+  uint16_t const port = 19941u;
+  msocket_t *udp = msocket_new(MSOCKET_ADDR_INET);
+  CuAssertPtrNotNull(tc, udp);
+  msocket_handler_t handler;
+  memset(&handler, 0, sizeof(handler));
+  msocket_set_handler(udp, &handler, NULL);
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_listen(udp, MSOCKET_MODE_DGRAM, port, "127.0.0.1"));
+
+  CuAssertIntEquals(tc, MSOCKET_INVALID_ARGUMENT_ERROR, msocket_send_to(udp, "not-an-ip", port, "hi", 2u));
+  CuAssertIntEquals(tc, MSOCKET_INVALID_ARGUMENT_ERROR, msocket_send_to(udp, "127.0.0.1", port, NULL, 2u));
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_send_to(udp, "127.0.0.1", port, "ok", 2u));
+
+  msocket_close(udp);
+  msocket_delete(udp);
+}
+
+#ifndef _WIN32
+static void test_sockets_have_cloexec_flag_set(CuTest *tc)
+{
+  uint16_t const tcp_port = 19942u;
+  uint16_t const udp_port = 19943u;
+
+  msocket_t *srv = msocket_new(MSOCKET_ADDR_INET);
+  msocket_t *cli = msocket_new(MSOCKET_ADDR_INET);
+  msocket_t *udp = msocket_new(MSOCKET_ADDR_INET);
+  CuAssertPtrNotNull(tc, srv);
+  CuAssertPtrNotNull(tc, cli);
+  CuAssertPtrNotNull(tc, udp);
+
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_listen(srv, MSOCKET_MODE_STREAM, tcp_port, "127.0.0.1"));
+  CuAssertTrue(tc, (fcntl(srv->os->tcp_sockfd, F_GETFD) & FD_CLOEXEC) != 0);
+
+  msocket_handler_t handler;
+  memset(&handler, 0, sizeof(handler));
+  msocket_set_handler(cli, &handler, NULL);
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_connect(cli, "127.0.0.1", tcp_port));
+  CuAssertTrue(tc, (fcntl(cli->os->tcp_sockfd, F_GETFD) & FD_CLOEXEC) != 0);
+
+  msocket_t *peer = msocket_accept(srv, NULL);
+  CuAssertPtrNotNull(tc, peer);
+  CuAssertTrue(tc, (fcntl(peer->os->tcp_sockfd, F_GETFD) & FD_CLOEXEC) != 0);
+
+  msocket_set_handler(udp, &handler, NULL);
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_listen(udp, MSOCKET_MODE_DGRAM, udp_port, "127.0.0.1"));
+  CuAssertTrue(tc, (fcntl(udp->os->udp_sockfd, F_GETFD) & FD_CLOEXEC) != 0);
+
+  msocket_close(peer);
+  msocket_delete(peer);
+  msocket_close(cli);
+  msocket_delete(cli);
+  msocket_close(srv);
+  msocket_delete(srv);
+  msocket_close(udp);
+  msocket_delete(udp);
+}
+#endif
+
 CuSuite *testsuite_msocket_loopback(void)
 {
   CuSuite *suite = CuSuiteNew();
@@ -1338,12 +1510,16 @@ CuSuite *testsuite_msocket_loopback(void)
   SUITE_ADD_TEST(suite, test_tcp_nodelay_default_and_configurable);
   SUITE_ADD_TEST(suite, test_tcp_keepalive_configurable_and_inherited);
   SUITE_ADD_TEST(suite, test_tcp_listen_bind_address_ipv4_and_ipv6);
+  SUITE_ADD_TEST(suite, test_close_from_callback_terminates_connection_without_deadlock);
+  SUITE_ADD_TEST(suite, test_send_to_validates_address_and_payload);
 #if defined(MSOCKET_ENABLE_TLS)
   SUITE_ADD_TEST(suite, test_tls_handshake_failure_triggers_disconnect_once);
+  SUITE_ADD_TEST(suite, test_tls_config_fails_closed_on_bad_or_missing_certs);
 #endif
 #ifndef _WIN32
   SUITE_ADD_TEST(suite, test_unix_listen_backlog_burst);
   SUITE_ADD_TEST(suite, test_poll_handles_high_fd_above_fd_setsize);
+  SUITE_ADD_TEST(suite, test_sockets_have_cloexec_flag_set);
 #endif
   return suite;
 }

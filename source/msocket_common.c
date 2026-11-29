@@ -403,6 +403,7 @@ msocket_error_t msocket_listen(msocket_t *self, uint8_t mode, uint16_t port, con
     {
       return MSOCKET_SOCKET_ERROR;
     }
+    msocket_os_set_cloexec(sockudp);
 
     setsockopt(sockudp, SOL_SOCKET, SO_REUSEADDR, OS_SOCKOPT_CAST(&one), sizeof(one));
     if (self->address_family == MSOCKET_ADDR_INET6)
@@ -459,6 +460,7 @@ msocket_error_t msocket_listen(msocket_t *self, uint8_t mode, uint16_t port, con
     {
       return MSOCKET_SOCKET_ERROR;
     }
+    msocket_os_set_cloexec(socktcp);
 
     setsockopt(socktcp, SOL_SOCKET, SO_REUSEADDR, OS_SOCKOPT_CAST(&one), sizeof(one));
     apply_tcp_socket_options(socktcp, tcp_nodelay, &tcp_keepalive);
@@ -743,6 +745,7 @@ msocket_t *msocket_accept(msocket_t *self, msocket_t *child)
 
     if (result == MSOCKET_NO_ERROR)
     {
+      msocket_os_set_cloexec(sockfd);
       break;
     }
 
@@ -862,6 +865,7 @@ msocket_error_t msocket_connect(msocket_t *self, const char *addr, uint16_t port
     return MSOCKET_SOCKET_ERROR;
   }
 
+  msocket_os_set_cloexec(sockfd);
   bool tcp_nodelay = true;
   msocket_tcp_keepalive_t tcp_keepalive;
   msocket_os_mutex_lock(self->os);
@@ -928,38 +932,63 @@ msocket_error_t msocket_vsock_connect(msocket_t *self, uint32_t cid, uint32_t po
 
 msocket_error_t msocket_send(msocket_t *self, const void *msg_data, uint32_t msg_len)
 {
-  if (self == NULL || msg_data == NULL || (self->socket_mode & MSOCKET_MODE_STREAM) == 0)
+  if ((self == NULL) || (self->os == NULL) || ((msg_len > 0u) && (msg_data == NULL)))
   {
     return MSOCKET_INVALID_ARGUMENT_ERROR;
   }
-  if (self->os == NULL || OS_SOCKET_IS_INVALID(self->os->tcp_sockfd))
+
+  msocket_os_mutex_lock(self->os);
+  uint8_t const mode = self->socket_mode;
+  os_socket_t const fd = self->os->tcp_sockfd;
+#if defined(MSOCKET_ENABLE_TLS)
+  msocket_tls_t *const tls = self->tls;
+#endif
+  msocket_os_mutex_unlock(self->os);
+
+  if ((mode & MSOCKET_MODE_STREAM) == 0u)
+  {
+    return MSOCKET_INVALID_ARGUMENT_ERROR;
+  }
+  if (OS_SOCKET_IS_INVALID(fd))
   {
     return MSOCKET_NOT_CONNECTED_ERROR;
   }
 
-  const char *p = (const char *)msg_data;
-  uint32_t remain = msg_len;
+  if (msg_len > 0u)
+  {
 #if defined(MSOCKET_ENABLE_TLS)
-  if (self->tls != NULL)
-  {
-    int n = msocket_tls_write(self->tls, (const uint8_t *)msg_data, msg_len);
-    if (n < 0 || (uint32_t)n != msg_len)
+    if (tls != NULL)
     {
-      return MSOCKET_SOCKET_ERROR;
-    }
-  }
-  else
-#endif
-  {
-    while (remain > 0u)
-    {
-      int n = (int)send(self->os->tcp_sockfd, p, (int)remain, MSG_NOSIGNAL);
-      if (n <= 0)
+      int n = msocket_tls_write(tls, (const uint8_t *)msg_data, msg_len);
+      if (n < 0 || (uint32_t)n != msg_len)
       {
         return MSOCKET_SOCKET_ERROR;
       }
-      remain -= (uint32_t)n;
-      p += n;
+    }
+    else
+#endif
+    {
+      const char *p = (const char *)msg_data;
+      uint32_t remain = msg_len;
+      while (remain > 0u)
+      {
+        int chunk = (remain > (uint32_t)INT_MAX) ? INT_MAX : (int)remain;
+        int n = (int)send(fd, p, chunk, MSG_NOSIGNAL);
+        if (n < 0)
+        {
+          if (OS_SOCKET_ERRNO_IS_INTR())
+          {
+            continue;
+          }
+          return MSOCKET_SOCKET_ERROR;
+        }
+        if (n == 0)
+        {
+          return MSOCKET_SOCKET_ERROR;
+        }
+        remain -= (uint32_t)n;
+        p += n;
+      }
     }
   }
 
@@ -973,25 +1002,41 @@ msocket_error_t msocket_send(msocket_t *self, const void *msg_data, uint32_t msg
 msocket_error_t msocket_send_to(
   msocket_t *self, const char *addr, uint16_t port, const void *msg_data, uint32_t msg_len)
 {
-  if (self == NULL || addr == NULL || (self->socket_mode & MSOCKET_MODE_DGRAM) == 0)
+  if ((self == NULL) || (self->os == NULL) || (addr == NULL) || ((msg_len > 0u) && (msg_data == NULL)))
   {
     return MSOCKET_INVALID_ARGUMENT_ERROR;
   }
-  if (self->os == NULL || OS_SOCKET_IS_INVALID(self->os->udp_sockfd))
+
+  msocket_os_mutex_lock(self->os);
+  uint8_t const mode = self->socket_mode;
+  os_socket_t const udp_fd = self->os->udp_sockfd;
+  msocket_os_mutex_unlock(self->os);
+
+  if ((mode & MSOCKET_MODE_DGRAM) == 0u)
+  {
+    return MSOCKET_INVALID_ARGUMENT_ERROR;
+  }
+  if (OS_SOCKET_IS_INVALID(udp_fd))
   {
     return MSOCKET_NOT_CONNECTED_ERROR;
   }
 
-  int rc;
+  int rc = -1;
   if (self->address_family == MSOCKET_ADDR_INET6)
   {
     struct sockaddr_in6 saddr6;
     memset(&saddr6, 0, sizeof(saddr6));
     saddr6.sin6_family = AF_INET6;
     saddr6.sin6_port = htons(port);
-    inet_pton(AF_INET6, addr, &(saddr6.sin6_addr));
-    rc = (int)sendto(
-      self->os->udp_sockfd, (const char *)msg_data, (int)msg_len, 0, (struct sockaddr *)&saddr6, sizeof(saddr6));
+    if (inet_pton(AF_INET6, addr, &(saddr6.sin6_addr)) != 1)
+    {
+      return MSOCKET_INVALID_ARGUMENT_ERROR;
+    }
+    do
+    {
+      rc = (int)sendto(udp_fd, (const char *)msg_data, (int)msg_len, 0, (struct sockaddr *)&saddr6, sizeof(saddr6));
+    }
+    while ((rc < 0) && OS_SOCKET_ERRNO_IS_INTR());
   }
   else
   {
@@ -999,9 +1044,15 @@ msocket_error_t msocket_send_to(
     memset(&saddr, 0, sizeof(saddr));
     saddr.sin_family = AF_INET;
     saddr.sin_port = htons(port);
-    inet_pton(AF_INET, addr, &(saddr.sin_addr));
-    rc = (int)sendto(
-      self->os->udp_sockfd, (const char *)msg_data, (int)msg_len, 0, (struct sockaddr *)&saddr, sizeof(saddr));
+    if (inet_pton(AF_INET, addr, &(saddr.sin_addr)) != 1)
+    {
+      return MSOCKET_INVALID_ARGUMENT_ERROR;
+    }
+    do
+    {
+      rc = (int)sendto(udp_fd, (const char *)msg_data, (int)msg_len, 0, (struct sockaddr *)&saddr, sizeof(saddr));
+    }
+    while ((rc < 0) && OS_SOCKET_ERRNO_IS_INTR());
   }
 
   if (rc >= 0)
@@ -1022,33 +1073,37 @@ void msocket_close(msocket_t *self)
   }
 
   msocket_os_mutex_lock(self->os);
-   /* Prevent joining I/O thread from within itself */
-  if (self->os->thread_running && msocket_thread_is_current(self->os->io_thread))
-  {
-    msocket_os_mutex_unlock(self->os);
-    return;
-  }
-
+  bool const is_io_thread = self->os->thread_running && msocket_thread_is_current(self->os->io_thread);
   self->state = MSOCKET_STATE_CLOSING;
+  os_socket_t const tcp_fd = self->os->tcp_sockfd;
 #if defined(MSOCKET_ENABLE_TLS)
-  if (self->tls != NULL)
-  {
-    msocket_tls_close(self->tls);
-  }
+  msocket_tls_t *const tls = self->tls;
 #endif
-  if (OS_SOCKET_IS_VALID(self->os->tcp_sockfd))
-  {
-    OS_SOCKET_SHUTDOWN(self->os->tcp_sockfd);
-  }
-
   msocket_thread_t *io_thread = NULL;
-  if (self->os->thread_running)
+  if (!is_io_thread && self->os->thread_running)
   {
     io_thread = self->os->io_thread;
     self->os->io_thread = NULL;
     self->os->thread_running = false;
   }
   msocket_os_mutex_unlock(self->os);
+
+#if defined(MSOCKET_ENABLE_TLS)
+  if (tls != NULL)
+  {
+    msocket_tls_close(tls);
+  }
+#endif
+  if (OS_SOCKET_IS_VALID(tcp_fd))
+  {
+    OS_SOCKET_SHUTDOWN(tcp_fd);
+  }
+
+  /* Prevent joining I/O thread from within itself; state=CLOSING + shutdown lets io_task exit cleanly. */
+  if (is_io_thread)
+  {
+    return;
+  }
 
   if (io_thread != NULL)
   {
@@ -1432,6 +1487,10 @@ static bool io_read_stream(msocket_t *self)
   if (self->tls != NULL)
   {
     rc = msocket_tls_read(self->tls, buf, avail_bytes);
+    if (rc == MSOCKET_TLS_READ_WANT_READ)
+    {
+      return true;
+    }
   }
   else
 #endif
@@ -1455,6 +1514,10 @@ static bool io_read_stream(msocket_t *self)
     {
       return false;
     }
+    if (msocket_state(self) == MSOCKET_STATE_CLOSING)
+    {
+      return false;
+    }
 #if defined(MSOCKET_ENABLE_TLS)
     while (self->tls != NULL && msocket_tls_has_pending(self->tls))
     {
@@ -1464,6 +1527,10 @@ static bool io_read_stream(msocket_t *self)
         return false;
       }
       rc = msocket_tls_read(self->tls, buf, avail_bytes);
+      if (rc == MSOCKET_TLS_READ_WANT_READ)
+      {
+        return true;
+      }
       if (rc > 0)
       {
         msocket_os_mutex_lock(self->os);
@@ -1474,6 +1541,10 @@ static bool io_read_stream(msocket_t *self)
           return false;
         }
         if (msocket_common_process_stream_data(self) != MSOCKET_NO_ERROR)
+        {
+          return false;
+        }
+        if (msocket_state(self) == MSOCKET_STATE_CLOSING)
         {
           return false;
         }
@@ -1523,6 +1594,10 @@ static void io_task(void *arg)
   if (notify_connected)
   {
     msocket_common_on_connected(self);
+    if (msocket_state(self) == MSOCKET_STATE_CLOSING)
+    {
+      goto io_task_exit;
+    }
   }
 
   uint64_t last_tick_ms = msocket_monotonic_time_ms();
@@ -1603,6 +1678,10 @@ static void io_task(void *arg)
         last_tick_ms = now_ms;
         next_tick_ms = now_ms + (uint64_t)TIMEOUT_STEP_MS;
         msocket_common_on_timeout_elapsed(self, elapsed_ms);
+        if (msocket_state(self) == MSOCKET_STATE_CLOSING)
+        {
+          break;
+        }
       }
     }
     else
@@ -1611,9 +1690,7 @@ static void io_task(void *arg)
     }
   }
 
-#if defined(MSOCKET_ENABLE_TLS)
 io_task_exit:
-#endif
   if ((self->socket_mode & MSOCKET_MODE_STREAM) != 0u)
   {
     msocket_common_on_disconnected(self);
@@ -1997,6 +2074,7 @@ msocket_error_t msocket_connect_tls(
     return MSOCKET_SOCKET_ERROR;
   }
 
+  msocket_os_set_cloexec(sockfd);
   bool tcp_nodelay = true;
   msocket_tcp_keepalive_t tcp_keepalive;
   msocket_os_mutex_lock(self->os);

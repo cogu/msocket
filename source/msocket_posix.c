@@ -19,6 +19,7 @@
 #include "msocket.h"
 #include "msocket_internal.h"
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -202,6 +203,7 @@ msocket_error_t msocket_os_unix_listen(msocket_t *self, const char *socket_path)
   {
     return MSOCKET_SOCKET_ERROR;
   }
+  msocket_os_set_cloexec(sockunix);
 
   setsockopt(sockunix, SOL_SOCKET, SO_REUSEADDR, (const void *)&one, sizeof(one));
   rc = bind(sockunix, (struct sockaddr *)&saddr, addr_len);
@@ -244,6 +246,7 @@ msocket_error_t msocket_os_unix_connect(msocket_t *self, const char *socket_path
   {
     return MSOCKET_SOCKET_ERROR;
   }
+  msocket_os_set_cloexec(sockfd);
 
   memset(&saddr, 0, sizeof(saddr));
   saddr.sun_family = AF_UNIX;
@@ -334,6 +337,7 @@ msocket_error_t msocket_os_vsock_listen(msocket_t *self, uint32_t cid, uint32_t 
   {
     return MSOCKET_SOCKET_ERROR;
   }
+  msocket_os_set_cloexec(sockvsock);
 
   rc = bind(sockvsock, (struct sockaddr *)&saddr, sizeof(saddr));
   if (rc < 0)
@@ -370,6 +374,7 @@ msocket_error_t msocket_os_vsock_connect(msocket_t *self, uint32_t cid, uint32_t
   {
     return MSOCKET_SOCKET_ERROR;
   }
+  msocket_os_set_cloexec(sockfd);
 
   memset(&saddr, 0, sizeof(saddr));
   saddr.svm_family = AF_VSOCK;
@@ -489,4 +494,16 @@ msocket_error_t msocket_os_apply_tcp_keepalive(os_socket_t sockfd, const msocket
 #endif
   }
   return MSOCKET_NO_ERROR;
+}
+
+void msocket_os_set_cloexec(os_socket_t fd)
+{
+  if (OS_SOCKET_IS_VALID(fd))
+  {
+    int flags = fcntl(fd, F_GETFD);
+    if (flags >= 0)
+    {
+      (void)fcntl(fd, F_SETFD, flags | FD_CLOEXEC);
+    }
+  }
 }
