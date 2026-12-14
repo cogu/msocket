@@ -309,8 +309,18 @@ def start_cpp_harness(cpp_harness_bin: Path):
 
 
 @pytest.fixture(scope="session")
-def tls_certs(tmp_path_factory: pytest.TempPathFactory) -> TlsCertBundle:
+def tls_certs(tmp_path_factory: pytest.TempPathFactory, harness_bin: Path) -> TlsCertBundle:
     """Generate ephemeral CA, server, client, and rogue certificates via openssl."""
+    probe = subprocess.run([str(harness_bin), "--tls-support"], capture_output=True, text=True, timeout=5)
+    support = probe.stdout.strip()
+    if probe.returncode != 0 or support not in ("enabled", "disabled"):
+        pytest.fail(
+            f"Could not query TLS support from {harness_bin} (exit {probe.returncode}).\n"
+            f"stdout: {probe.stdout}\nstderr: {probe.stderr}"
+        )
+    if support == "disabled":
+        pytest.skip("msocket test harness was built without TLS support")
+
     if shutil.which("openssl") is None:
         pytest.skip("openssl CLI not available")
 

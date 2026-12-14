@@ -154,6 +154,8 @@ if(MSOCKET_ENABLE_TLS)
             target_link_libraries(msocket PUBLIC ${MBEDTLS_LIBRARIES})
             target_include_directories(msocket PUBLIC ${MBEDTLS_INCLUDE_DIRS})
         endif()
+    else()
+        message(STATUS "Mbed TLS not found; building msocket without TLS support")
     endif()
 endif()
 

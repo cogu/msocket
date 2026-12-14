@@ -18,7 +18,7 @@ python3 -m venv .venv
 .venv/bin/pip install -r pytests/requirements.txt
 ```
 
-> **Note**: TLS/mTLS interoperability tests ([`test_tls_interop.py`](test_tls_interop.py)) use the `openssl` CLI to generate ephemeral test certificates. If `openssl` is not installed, those tests are skipped automatically.
+> **Note**: TLS/mTLS interoperability tests ([`test_tls_interop.py`](test_tls_interop.py)) require a test harness built with Mbed TLS support and the `openssl` CLI. They are skipped automatically if either is unavailable. The fixture generates temporary test certificates; no manual certificate setup is needed.
 
 ---
 

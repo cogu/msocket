@@ -1133,10 +1133,20 @@ static int run_client(const harness_config_t *cfg)
 
 int main(int argc, char **argv)
 {
+  if ((argc == 2) && (strcmp(argv[1], "--tls-support") == 0))
+  {
+#if defined(MSOCKET_ENABLE_TLS)
+    puts("enabled");
+#else
+    puts("disabled");
+#endif
+    return 0;
+  }
+
   harness_config_t cfg;
   if (!parse_args(argc, argv, &cfg))
   {
-    fprintf(stderr, "Usage: msocket_test_harness --mode server|client [options]\n");
+    fprintf(stderr, "Usage: msocket_test_harness --tls-support | --mode server|client [options]\n");
     return 1;
   }
 

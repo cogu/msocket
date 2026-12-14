@@ -45,14 +45,15 @@ It allows applications to register callbacks when lifecycle events occur on a so
 * [cogu/adt](https://github.com/cogu/adt) (v0.3.7 or later)
 
 ### Optional
-* [Mbed TLS](https://github.com/Mbed-TLS/mbedtls) (v3.x or v2.x): Enables TLS stream transport and mutual TLS (mTLS) verification (`MSOCKET_ENABLE_TLS=ON`). When building standalone, `msocket` will automatically detect a sibling `../mbedtls` folder or look for a system-installed Mbed TLS via `find_package(MbedTLS)`. If Mbed TLS is not found or disabled, `msocket` builds cleanly with standard plain TCP, UDP, and UNIX socket support.
+* [Mbed TLS](https://github.com/Mbed-TLS/mbedtls) (v3.x or v2.x): Enables TLS stream transport and mutual TLS (mTLS) verification (`MSOCKET_ENABLE_TLS=ON`). When building standalone, `msocket` will automatically detect a sibling `../mbedtls` folder or look for a system-installed Mbed TLS via `find_package(MbedTLS)`. If Mbed TLS is not found or TLS is disabled, plain TCP, UDP, and UNIX socket support remain available, and the [TLS integration tests](pytests/README.md) are skipped.
 
 When building standalone unit tests, clone dependencies side by side:
 
 ```bash
 cd ~/repo
 git clone https://github.com/cogu/adt.git
-git clone https://github.com/Mbed-TLS/mbedtls.git  # optional, for TLS support
+# Optional, for TLS support:
+git clone --branch mbedtls-3.6.8 --recurse-submodules https://github.com/Mbed-TLS/mbedtls.git
 git clone https://github.com/cogu/msocket.git
 cd msocket
 ```
