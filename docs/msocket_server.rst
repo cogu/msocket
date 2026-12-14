@@ -23,7 +23,11 @@ When initialized with ``NULL`` or :cpp:func:`msocket_vdelete` as the destructor,
 
 3. Optionally configure TCP bind address (:cpp:func:`msocket_server_set_tcp_address`), ``TCP_NODELAY`` (:cpp:func:`msocket_server_set_tcp_nodelay`), OS-level TCP keepalive (:cpp:func:`msocket_server_set_tcp_keepalive`), or a per-connection RX buffer cap (:cpp:func:`msocket_server_set_max_rx_buffer_size`). All socket options are inherited by accepted child sockets.
 4. Start listening with :cpp:func:`msocket_server_start_tcp` (TCP with bind address and synchronous error reporting), :cpp:func:`msocket_server_start` (TCP/UDP), :cpp:func:`msocket_server_start_tls` (TLS), :cpp:func:`msocket_server_unix_start` / :cpp:func:`msocket_server_unix_start_fd` (UNIX domain), or :cpp:func:`msocket_server_vsock_start` (Linux VSOCK).
-5. When stopping, destroy the server with :cpp:func:`msocket_server_destroy` or :cpp:func:`msocket_server_delete`.
+5. To shut down with active connections, call :cpp:func:`msocket_server_stop_accepting`
+   to close the listener and wait for its callbacks. Close and quiesce the
+   accepted connections, then destroy the server with
+   :cpp:func:`msocket_server_destroy` or :cpp:func:`msocket_server_delete`.
+   The shared TLS context must outlive the accepted connections' I/O.
 
 Custom Wrapper Mode
 ~~~~~~~~~~~~~~~~~~~
@@ -51,6 +55,8 @@ Lifecycle Functions
 
 .. doxygenfunction:: msocket_server_create
 .. doxygenfunction:: msocket_server_destroy
+
+.. doxygenfunction:: msocket_server_stop_accepting
 .. doxygenfunction:: msocket_server_new
 .. doxygenfunction:: msocket_server_delete
 

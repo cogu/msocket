@@ -77,18 +77,16 @@ void msocket_server_create(msocket_server_t *self, uint8_t address_family, void 
   }
 }
 
-void msocket_server_destroy(msocket_server_t *self)
+void msocket_server_stop_accepting(msocket_server_t *self)
 {
   if (self != NULL && self->os != NULL)
   {
     MUTEX_LOCK(self->os->mutex);
-    self->cleanup_stop = 1u;
     msocket_t *accept_socket = self->accept_socket;
     if (accept_socket != NULL)
     {
       msocket_close(accept_socket);
     }
-    COND_BROADCAST(self->os->cond);
     MUTEX_UNLOCK(self->os->mutex);
 
     if (self->os->accept_thread != NULL)
@@ -97,6 +95,18 @@ void msocket_server_destroy(msocket_server_t *self)
       msocket_thread_delete(self->os->accept_thread);
       self->os->accept_thread = NULL;
     }
+  }
+}
+
+void msocket_server_destroy(msocket_server_t *self)
+{
+  if (self != NULL && self->os != NULL)
+  {
+    msocket_server_stop_accepting(self);
+    MUTEX_LOCK(self->os->mutex);
+    self->cleanup_stop = 1u;
+    COND_BROADCAST(self->os->cond);
+    MUTEX_UNLOCK(self->os->mutex);
 
     if (self->os->cleanup_thread != NULL)
     {

@@ -78,7 +78,18 @@ typedef struct msocket_server_tag
 void msocket_server_create(msocket_server_t *self, uint8_t address_family, void (*destructor)(void *));
 
 /**
+ * Closes the listener and waits for the accept thread, including any running
+ * accept callback. Previously accepted connections and the cleanup thread
+ * are unaffected. Call from the server owner, not from an accept callback.
+ *
+ * @param self Pointer to msocket_server_t instance.
+ */
+void msocket_server_stop_accepting(msocket_server_t *self);
+
+/**
  * Destroys an msocket_server instance, terminating accept and cleanup threads.
+ * The owner must close and quiesce accepted TLS connections before destroying
+ * the shared server TLS context.
  *
  * @param self Pointer to msocket_server_t instance.
  */
