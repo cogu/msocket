@@ -835,8 +835,8 @@ static void test_recv_eintr_retries_without_disconnect(CuTest *tc)
 
   MUTEX_LOCK(ctx.lock);
   int const disconnects = ctx.disconnect_count;
-  char received[64];
-  strcpy(received, ctx.last_buf);
+  char received[sizeof(ctx.last_buf)];
+  memcpy(received, ctx.last_buf, sizeof(received));
   MUTEX_UNLOCK(ctx.lock);
 
   MUTEX_LOCK(m_fault_lock);
