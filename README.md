@@ -81,6 +81,8 @@ cmake --preset clang-tsan && cmake --build --preset clang-tsan && ctest --preset
 cmake --preset clang-tidy && cmake --build --preset clang-tidy
 ```
 
+CTest uses the native test runner's exit status, so a failed assertion or a sanitizer's nonzero exit fails the test even if the runner printed `OK`.
+
 ## Examples
 
 To build the example applications, configure CMake with `-DBUILD_EXAMPLES=ON`:

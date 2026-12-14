@@ -36,6 +36,11 @@
 // PRIVATE VARIABLES
 //////////////////////////////////////////////////////////////////////////////
 #ifdef MSOCKET_UNIT_TEST
+# ifdef _WIN32
+static SRWLOCK m_test_hook_lock = SRWLOCK_INIT;
+# else
+static MUTEX_T m_test_hook_lock = PTHREAD_MUTEX_INITIALIZER;
+# endif
 static msocket_test_poll_hook_t m_test_poll_hook = NULL;
 static msocket_test_recv_hook_t m_test_recv_hook = NULL;
 static msocket_test_accept_hook_t m_test_accept_hook = NULL;
@@ -1371,19 +1376,55 @@ void msocket_common_reset(msocket_t *self)
 //////////////////////////////////////////////////////////////////////////////
 
 #ifdef MSOCKET_UNIT_TEST
-void msocket_test_set_poll_hook(msocket_test_poll_hook_t hook) { m_test_poll_hook = hook; }
+static void lock_test_hooks(void)
+{
+# ifdef _WIN32
+  AcquireSRWLockExclusive(&m_test_hook_lock);
+# else
+  MUTEX_LOCK(m_test_hook_lock);
+# endif
+}
 
-void msocket_test_set_recv_hook(msocket_test_recv_hook_t hook) { m_test_recv_hook = hook; }
+static void unlock_test_hooks(void)
+{
+# ifdef _WIN32
+  ReleaseSRWLockExclusive(&m_test_hook_lock);
+# else
+  MUTEX_UNLOCK(m_test_hook_lock);
+# endif
+}
 
-void msocket_test_set_accept_hook(msocket_test_accept_hook_t hook) { m_test_accept_hook = hook; }
+void msocket_test_set_poll_hook(msocket_test_poll_hook_t hook)
+{
+  lock_test_hooks();
+  m_test_poll_hook = hook;
+  unlock_test_hooks();
+}
+
+void msocket_test_set_recv_hook(msocket_test_recv_hook_t hook)
+{
+  lock_test_hooks();
+  m_test_recv_hook = hook;
+  unlock_test_hooks();
+}
+
+void msocket_test_set_accept_hook(msocket_test_accept_hook_t hook)
+{
+  lock_test_hooks();
+  m_test_accept_hook = hook;
+  unlock_test_hooks();
+}
 #endif
 
 static int do_poll(os_pollfd_t *fds, os_nfds_t nfds, int timeout_ms)
 {
 #ifdef MSOCKET_UNIT_TEST
-  if (m_test_poll_hook != NULL)
+  lock_test_hooks();
+  msocket_test_poll_hook_t hook = m_test_poll_hook;
+  unlock_test_hooks();
+  if (hook != NULL)
   {
-    return m_test_poll_hook(fds, nfds, timeout_ms);
+    return hook(fds, nfds, timeout_ms);
   }
 #endif
   return OS_POLL(fds, nfds, timeout_ms);
@@ -1392,9 +1433,12 @@ static int do_poll(os_pollfd_t *fds, os_nfds_t nfds, int timeout_ms)
 static int do_recv(os_socket_t fd, char *buf, int len, int flags)
 {
 #ifdef MSOCKET_UNIT_TEST
-  if (m_test_recv_hook != NULL)
+  lock_test_hooks();
+  msocket_test_recv_hook_t hook = m_test_recv_hook;
+  unlock_test_hooks();
+  if (hook != NULL)
   {
-    return m_test_recv_hook(fd, buf, len, flags);
+    return hook(fd, buf, len, flags);
   }
 #endif
   return (int)recv(fd, buf, len, flags);
@@ -1403,9 +1447,12 @@ static int do_recv(os_socket_t fd, char *buf, int len, int flags)
 static os_socket_t do_accept(os_socket_t fd, struct sockaddr *addr, OS_SOCK_LEN_T *addrlen)
 {
 #ifdef MSOCKET_UNIT_TEST
-  if (m_test_accept_hook != NULL)
+  lock_test_hooks();
+  msocket_test_accept_hook_t hook = m_test_accept_hook;
+  unlock_test_hooks();
+  if (hook != NULL)
   {
-    return m_test_accept_hook(fd, addr, addrlen);
+    return hook(fd, addr, addrlen);
   }
 #endif
   return accept(fd, addr, addrlen);

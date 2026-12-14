@@ -19,10 +19,7 @@ target_include_directories(msocket_unit PRIVATE
 )
 
 add_test(NAME msocket_unit COMMAND msocket_unit)
-set_tests_properties(msocket_unit PROPERTIES
-    PASS_REGULAR_EXPRESSION "OK \\([0-9]+ tests\\)"
-    LABELS "unit"
-)
+set_tests_properties(msocket_unit PROPERTIES LABELS "unit")
 
 add_executable(msocket_test_harness msocket_test_harness.c)
 target_link_libraries(msocket_test_harness PRIVATE msocket adt ${PLATFORM_LIBS})

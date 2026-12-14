@@ -11,6 +11,7 @@
 
 #include "test_common.h"
 #include <stdio.h>
+#include <stdlib.h>
 
 void vfree(void *p) { free(p); }
 
@@ -20,7 +21,7 @@ CuSuite *testsuite_msocket_loopback(void);
 CuSuite *testsuite_msocket_server(void);
 CuSuite *testsuite_cpp_socket(void);
 
-void RunAllTests(void)
+int main(void)
 {
   CuString *output = CuStringNew();
   CuSuite *suite = CuSuiteNew();
@@ -36,12 +37,8 @@ void RunAllTests(void)
   CuSuiteDetails(suite, output);
   printf("%s\n", output->buffer);
 
+  int const status = suite->failCount == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
   CuSuiteDelete(suite);
   CuStringDelete(output);
-}
-
-int main(void)
-{
-  RunAllTests();
-  return 0;
+  return status;
 }
