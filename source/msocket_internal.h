@@ -231,6 +231,8 @@ void msocket_common_on_udp_msg(
   msocket_t *self, const char *addr, uint16_t port, const uint8_t *data_buf, uint32_t data_len);
 void msocket_common_on_timeout(msocket_t *self);
 void msocket_common_reset(msocket_t *self);
+msocket_error_t msocket_common_finish_stream_connect(msocket_t *self, os_socket_t sockfd, const char *peer_addr,
+  uint16_t peer_port, struct msocket_tls_tag *tls, bool apply_tcp_opts);
 bool msocket_accept_error_is_backoff_recoverable(int err);
 
 #ifdef MSOCKET_UNIT_TEST

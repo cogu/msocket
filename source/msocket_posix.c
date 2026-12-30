@@ -270,9 +270,24 @@ msocket_error_t msocket_os_unix_connect(msocket_t *self, const char *socket_path
     memcpy(saddr.sun_path, socket_path, path_len + 1u);
   }
 
+  msocket_os_mutex_lock(self->os);
+  if (self->os->connect_cancelled || self->state == MSOCKET_STATE_CLOSING || self->state == MSOCKET_STATE_CLOSED)
+  {
+    msocket_os_mutex_unlock(self->os);
+    return MSOCKET_SOCKET_ERROR;
+  }
+  self->state = MSOCKET_STATE_PENDING;
+  msocket_os_mutex_unlock(self->os);
+
   int sockfd = socket(PF_LOCAL, SOCK_STREAM, 0);
   if (sockfd < 0)
   {
+    msocket_os_mutex_lock(self->os);
+    if (self->state == MSOCKET_STATE_PENDING)
+    {
+      self->state = MSOCKET_STATE_CLOSED;
+    }
+    msocket_os_mutex_unlock(self->os);
     return MSOCKET_SOCKET_ERROR;
   }
   msocket_os_set_cloexec(sockfd);
@@ -281,24 +296,20 @@ msocket_error_t msocket_os_unix_connect(msocket_t *self, const char *socket_path
   if (rc < 0)
   {
     close(sockfd);
+    msocket_os_mutex_lock(self->os);
+    if (self->state == MSOCKET_STATE_PENDING)
+    {
+      self->state = MSOCKET_STATE_CLOSED;
+    }
+    msocket_os_mutex_unlock(self->os);
     return MSOCKET_SOCKET_ERROR;
   }
 
-  strncpy(self->stream_info.addr, socket_path, MSOCKET_ADDRSTRLEN - 1);
-  self->stream_info.addr[MSOCKET_ADDRSTRLEN - 1] = '\0';
-  self->stream_info.port = 0;
-  self->os->tcp_sockfd = sockfd;
-  self->socket_mode |= MSOCKET_MODE_STREAM;
-  self->state = MSOCKET_STATE_ESTABLISHED;
-  self->os->new_connection = true;
-
-  msocket_error_t io_rc = msocket_start_io(self);
-  if (io_rc != MSOCKET_NO_ERROR)
+  msocket_error_t const finish_rc = msocket_common_finish_stream_connect(self, sockfd, socket_path, 0u, NULL, false);
+  if (finish_rc != MSOCKET_NO_ERROR)
   {
     close(sockfd);
-    self->os->tcp_sockfd = -1;
-    self->state = MSOCKET_STATE_CLOSED;
-    return io_rc;
+    return finish_rc;
   }
   return MSOCKET_NO_ERROR;
 }
@@ -379,10 +390,25 @@ msocket_error_t msocket_os_vsock_listen(msocket_t *self, uint32_t cid, uint32_t 
 msocket_error_t msocket_os_vsock_connect(msocket_t *self, uint32_t cid, uint32_t port)
 {
 #if defined(__linux__) && defined(AF_VSOCK)
+  msocket_os_mutex_lock(self->os);
+  if (self->os->connect_cancelled || self->state == MSOCKET_STATE_CLOSING || self->state == MSOCKET_STATE_CLOSED)
+  {
+    msocket_os_mutex_unlock(self->os);
+    return MSOCKET_SOCKET_ERROR;
+  }
+  self->state = MSOCKET_STATE_PENDING;
+  msocket_os_mutex_unlock(self->os);
+
   struct sockaddr_vm saddr;
   int sockfd = socket(AF_VSOCK, SOCK_STREAM, 0);
   if (sockfd < 0)
   {
+    msocket_os_mutex_lock(self->os);
+    if (self->state == MSOCKET_STATE_PENDING)
+    {
+      self->state = MSOCKET_STATE_CLOSED;
+    }
+    msocket_os_mutex_unlock(self->os);
     return MSOCKET_SOCKET_ERROR;
   }
   msocket_os_set_cloexec(sockfd);
@@ -396,23 +422,23 @@ msocket_error_t msocket_os_vsock_connect(msocket_t *self, uint32_t cid, uint32_t
   if (rc < 0)
   {
     close(sockfd);
+    msocket_os_mutex_lock(self->os);
+    if (self->state == MSOCKET_STATE_PENDING)
+    {
+      self->state = MSOCKET_STATE_CLOSED;
+    }
+    msocket_os_mutex_unlock(self->os);
     return MSOCKET_SOCKET_ERROR;
   }
 
-  snprintf(self->stream_info.addr, MSOCKET_ADDRSTRLEN, "cid:%u", cid);
-  self->stream_info.port = (uint16_t)(port & 0xFFFF);
-  self->os->tcp_sockfd = sockfd;
-  self->socket_mode |= MSOCKET_MODE_STREAM;
-  self->state = MSOCKET_STATE_ESTABLISHED;
-  self->os->new_connection = true;
-
-  msocket_error_t io_rc = msocket_start_io(self);
-  if (io_rc != MSOCKET_NO_ERROR)
+  char peer_addr[MSOCKET_ADDRSTRLEN];
+  snprintf(peer_addr, sizeof(peer_addr), "cid:%u", cid);
+  msocket_error_t const finish_rc =
+    msocket_common_finish_stream_connect(self, sockfd, peer_addr, (uint16_t)(port & 0xFFFFu), NULL, false);
+  if (finish_rc != MSOCKET_NO_ERROR)
   {
     close(sockfd);
-    self->os->tcp_sockfd = -1;
-    self->state = MSOCKET_STATE_CLOSED;
-    return io_rc;
+    return finish_rc;
   }
   return MSOCKET_NO_ERROR;
 #else

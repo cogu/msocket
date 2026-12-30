@@ -1752,6 +1752,48 @@ static void test_tcp_connect_cancel_by_close(CuTest *tc)
   msocket_delete(cli2);
 }
 
+static void immediate_close_task(void *arg) { msocket_close((msocket_t *)arg); }
+
+static void test_tcp_connect_concurrent_close_race(CuTest *tc)
+{
+  uint16_t const port = 19947u;
+  msocket_t *srv = msocket_new(MSOCKET_ADDR_INET);
+  CuAssertPtrNotNull(tc, srv);
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_listen(srv, MSOCKET_MODE_STREAM, port, "127.0.0.1"));
+
+  msocket_handler_t cli_handler;
+  memset(&cli_handler, 0, sizeof(cli_handler));
+
+  for (int i = 0; i < 25; ++i)
+  {
+    msocket_t *cli = msocket_new(MSOCKET_ADDR_INET);
+    CuAssertPtrNotNull(tc, cli);
+    msocket_set_handler(cli, &cli_handler, NULL);
+
+    msocket_thread_t *closer = msocket_thread_create(immediate_close_task, cli);
+    CuAssertPtrNotNull(tc, closer);
+
+    msocket_error_t const rc = msocket_connect(cli, "127.0.0.1", port);
+    msocket_thread_join(closer);
+    msocket_thread_delete(closer);
+
+    /* Regardless of whether close won before or after connect finished, a final close + delete must be leak/race-free
+     */
+    if (rc == MSOCKET_NO_ERROR)
+    {
+      msocket_close(cli);
+    }
+    msocket_os_mutex_lock(cli->os);
+    CuAssertFalse(tc, cli->os->thread_running);
+    CuAssertTrue(tc, OS_SOCKET_IS_INVALID(cli->os->tcp_sockfd));
+    msocket_os_mutex_unlock(cli->os);
+    msocket_delete(cli);
+  }
+
+  msocket_close(srv);
+  msocket_delete(srv);
+}
+
 CuSuite *testsuite_msocket_loopback(void)
 {
   CuSuite *suite = CuSuiteNew();
@@ -1774,6 +1816,7 @@ CuSuite *testsuite_msocket_loopback(void)
   SUITE_ADD_TEST(suite, test_tcp_connect_timeout_option);
   SUITE_ADD_TEST(suite, test_tcp_connect_hostname_localhost);
   SUITE_ADD_TEST(suite, test_tcp_connect_cancel_by_close);
+  SUITE_ADD_TEST(suite, test_tcp_connect_concurrent_close_race);
 #if defined(MSOCKET_ENABLE_TLS)
   SUITE_ADD_TEST(suite, test_tls_handshake_failure_triggers_disconnect_once);
   SUITE_ADD_TEST(suite, test_tls_config_fails_closed_on_bad_or_missing_certs);

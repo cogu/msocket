@@ -841,13 +841,12 @@ msocket_t *msocket_accept(msocket_t *self, msocket_t *child)
   return child;
 }
 
-static msocket_error_t msocket_start_io_thread(msocket_t *self)
+static msocket_error_t msocket_start_io_thread_locked(msocket_t *self)
 {
-  if (self == NULL || self->os == NULL)
+  if (self->os->connect_cancelled || self->state == MSOCKET_STATE_CLOSING || self->state == MSOCKET_STATE_CLOSED)
   {
-    return MSOCKET_INVALID_ARGUMENT_ERROR;
+    return MSOCKET_SOCKET_ERROR;
   }
-  msocket_os_mutex_lock(self->os);
   if (!self->os->thread_running)
   {
     self->os->thread_running = true;
@@ -855,10 +854,78 @@ static msocket_error_t msocket_start_io_thread(msocket_t *self)
     if (self->os->io_thread == NULL)
     {
       self->os->thread_running = false;
-      msocket_os_mutex_unlock(self->os);
       return MSOCKET_MEM_ERROR;
     }
   }
+  return MSOCKET_NO_ERROR;
+}
+
+static msocket_error_t msocket_start_io_thread(msocket_t *self)
+{
+  if (self == NULL || self->os == NULL)
+  {
+    return MSOCKET_INVALID_ARGUMENT_ERROR;
+  }
+  msocket_os_mutex_lock(self->os);
+  msocket_error_t const rc = msocket_start_io_thread_locked(self);
+  msocket_os_mutex_unlock(self->os);
+  return rc;
+}
+
+msocket_error_t msocket_common_finish_stream_connect(msocket_t *self, os_socket_t sockfd, const char *peer_addr,
+  uint16_t peer_port, struct msocket_tls_tag *tls, bool apply_tcp_opts)
+{
+  if ((self == NULL) || (self->os == NULL) || OS_SOCKET_IS_INVALID(sockfd))
+  {
+    return MSOCKET_INVALID_ARGUMENT_ERROR;
+  }
+
+  msocket_os_mutex_lock(self->os);
+  if (self->os->connect_cancelled || self->state == MSOCKET_STATE_CLOSING || self->state == MSOCKET_STATE_CLOSED)
+  {
+    msocket_os_mutex_unlock(self->os);
+    return MSOCKET_SOCKET_ERROR;
+  }
+
+  if (apply_tcp_opts)
+  {
+    apply_tcp_socket_options(sockfd, self->tcp_nodelay, &self->tcp_keepalive);
+  }
+
+  if (peer_addr != NULL)
+  {
+    strncpy(self->stream_info.addr, peer_addr, MSOCKET_ADDRSTRLEN - 1);
+    self->stream_info.addr[MSOCKET_ADDRSTRLEN - 1] = '\0';
+  }
+  else
+  {
+    self->stream_info.addr[0] = '\0';
+  }
+  self->stream_info.port = peer_port;
+  self->os->tcp_sockfd = sockfd;
+  self->socket_mode |= MSOCKET_MODE_STREAM;
+  self->state = MSOCKET_STATE_ESTABLISHED;
+  self->os->new_connection = true;
+#if defined(MSOCKET_ENABLE_TLS)
+  self->tls = tls;
+#else
+  (void)tls;
+#endif
+
+  msocket_error_t const io_rc = msocket_start_io_thread_locked(self);
+  if (io_rc != MSOCKET_NO_ERROR)
+  {
+    self->os->tcp_sockfd = OS_SOCKET_INVALID;
+    self->socket_mode &= (uint8_t)(~MSOCKET_MODE_STREAM);
+    self->state = MSOCKET_STATE_CLOSED;
+    self->os->new_connection = false;
+#if defined(MSOCKET_ENABLE_TLS)
+    self->tls = NULL;
+#endif
+    msocket_os_mutex_unlock(self->os);
+    return io_rc;
+  }
+
   msocket_os_mutex_unlock(self->os);
   return MSOCKET_NO_ERROR;
 }
@@ -878,20 +945,17 @@ msocket_error_t msocket_start_io(msocket_t *self)
 
 msocket_error_t msocket_connect(msocket_t *self, const char *addr, uint16_t port)
 {
-  if (self == NULL || addr == NULL || *addr == '\0' || (self->socket_mode & MSOCKET_MODE_STREAM) != 0)
-  {
-    return MSOCKET_INVALID_ARGUMENT_ERROR;
-  }
-  if (self->handler_table == NULL)
-  {
-    return MSOCKET_INVALID_ARGUMENT_ERROR;
-  }
-  if (self->os == NULL)
+  if (self == NULL || addr == NULL || *addr == '\0' || self->handler_table == NULL || self->os == NULL)
   {
     return MSOCKET_INVALID_ARGUMENT_ERROR;
   }
 
   msocket_os_mutex_lock(self->os);
+  if ((self->socket_mode & MSOCKET_MODE_STREAM) != 0)
+  {
+    msocket_os_mutex_unlock(self->os);
+    return MSOCKET_INVALID_ARGUMENT_ERROR;
+  }
   if (self->os->connect_cancelled || self->state == MSOCKET_STATE_CLOSING || self->state == MSOCKET_STATE_CLOSED)
   {
     msocket_os_mutex_unlock(self->os);
@@ -918,48 +982,26 @@ msocket_error_t msocket_connect(msocket_t *self, const char *addr, uint16_t port
   }
 
   msocket_os_set_cloexec(sockfd);
-  bool tcp_nodelay = true;
-  msocket_tcp_keepalive_t tcp_keepalive;
-  msocket_os_mutex_lock(self->os);
-  if (self->os->connect_cancelled || self->state == MSOCKET_STATE_CLOSING || self->state == MSOCKET_STATE_CLOSED)
+  msocket_error_t const finish_rc =
+    msocket_common_finish_stream_connect(self, sockfd, (peer_ip[0] != '\0') ? peer_ip : addr, port, NULL, true);
+  if (finish_rc != MSOCKET_NO_ERROR)
   {
-    msocket_os_mutex_unlock(self->os);
     OS_SOCKET_CLOSE(sockfd);
-    return MSOCKET_SOCKET_ERROR;
-  }
-  tcp_nodelay = self->tcp_nodelay;
-  tcp_keepalive = self->tcp_keepalive;
-  strncpy(self->stream_info.addr, (peer_ip[0] != '\0') ? peer_ip : addr, MSOCKET_ADDRSTRLEN - 1);
-  self->stream_info.addr[MSOCKET_ADDRSTRLEN - 1] = '\0';
-  self->stream_info.port = port;
-  self->os->tcp_sockfd = sockfd;
-  self->socket_mode |= MSOCKET_MODE_STREAM;
-  self->state = MSOCKET_STATE_ESTABLISHED;
-  self->os->new_connection = true;
-  msocket_os_mutex_unlock(self->os);
-
-  apply_tcp_socket_options(sockfd, tcp_nodelay, &tcp_keepalive);
-
-  msocket_error_t io_rc = msocket_start_io_thread(self);
-  if (io_rc != MSOCKET_NO_ERROR)
-  {
-    msocket_os_mutex_lock(self->os);
-    OS_SOCKET_CLOSE(sockfd);
-    self->os->tcp_sockfd = OS_SOCKET_INVALID;
-    self->state = MSOCKET_STATE_CLOSED;
-    msocket_os_mutex_unlock(self->os);
-    return io_rc;
+    return finish_rc;
   }
   return MSOCKET_NO_ERROR;
 }
 
 msocket_error_t msocket_unix_connect(msocket_t *self, const char *socket_path)
 {
-  if (self == NULL || socket_path == NULL || (self->socket_mode & MSOCKET_MODE_STREAM) != 0)
+  if (self == NULL || socket_path == NULL || self->handler_table == NULL || self->os == NULL)
   {
     return MSOCKET_INVALID_ARGUMENT_ERROR;
   }
-  if (self->handler_table == NULL)
+  msocket_os_mutex_lock(self->os);
+  bool const already_stream = (self->socket_mode & MSOCKET_MODE_STREAM) != 0;
+  msocket_os_mutex_unlock(self->os);
+  if (already_stream)
   {
     return MSOCKET_INVALID_ARGUMENT_ERROR;
   }
@@ -981,11 +1023,14 @@ msocket_error_t msocket_get_peer_credentials(const msocket_t *self, msocket_cred
 
 msocket_error_t msocket_vsock_connect(msocket_t *self, uint32_t cid, uint32_t port)
 {
-  if (self == NULL || port == 0u || (self->socket_mode & MSOCKET_MODE_STREAM) != 0)
+  if (self == NULL || port == 0u || self->handler_table == NULL || self->os == NULL)
   {
     return MSOCKET_INVALID_ARGUMENT_ERROR;
   }
-  if (self->handler_table == NULL)
+  msocket_os_mutex_lock(self->os);
+  bool const already_stream = (self->socket_mode & MSOCKET_MODE_STREAM) != 0;
+  msocket_os_mutex_unlock(self->os);
+  if (already_stream)
   {
     return MSOCKET_INVALID_ARGUMENT_ERROR;
   }
@@ -2544,17 +2589,18 @@ msocket_error_t msocket_connect_tls(
   msocket_t *self, const char *addr, uint16_t port, const struct msocket_tls_config_tag *tls_config)
 {
 #if defined(MSOCKET_ENABLE_TLS)
-  if (self == NULL || addr == NULL || *addr == '\0' || tls_config == NULL ||
-    (self->socket_mode & MSOCKET_MODE_STREAM) != 0)
-  {
-    return MSOCKET_INVALID_ARGUMENT_ERROR;
-  }
-  if (self->handler_table == NULL || self->os == NULL)
+  if (self == NULL || addr == NULL || *addr == '\0' || tls_config == NULL || self->handler_table == NULL ||
+    self->os == NULL)
   {
     return MSOCKET_INVALID_ARGUMENT_ERROR;
   }
 
   msocket_os_mutex_lock(self->os);
+  if ((self->socket_mode & MSOCKET_MODE_STREAM) != 0)
+  {
+    msocket_os_mutex_unlock(self->os);
+    return MSOCKET_INVALID_ARGUMENT_ERROR;
+  }
   if (self->os->connect_cancelled || self->state == MSOCKET_STATE_CLOSING || self->state == MSOCKET_STATE_CLOSED)
   {
     msocket_os_mutex_unlock(self->os);
@@ -2608,41 +2654,13 @@ msocket_error_t msocket_connect_tls(
     return MSOCKET_TLS_ERROR;
   }
 
-  bool tcp_nodelay = true;
-  msocket_tcp_keepalive_t tcp_keepalive;
-  msocket_os_mutex_lock(self->os);
-  if (self->os->connect_cancelled || self->state == MSOCKET_STATE_CLOSING || self->state == MSOCKET_STATE_CLOSED)
+  msocket_error_t const finish_rc =
+    msocket_common_finish_stream_connect(self, sockfd, (peer_ip[0] != '\0') ? peer_ip : addr, port, tls, true);
+  if (finish_rc != MSOCKET_NO_ERROR)
   {
-    msocket_os_mutex_unlock(self->os);
     msocket_tls_delete(tls);
     OS_SOCKET_CLOSE(sockfd);
-    return MSOCKET_SOCKET_ERROR;
-  }
-  tcp_nodelay = self->tcp_nodelay;
-  tcp_keepalive = self->tcp_keepalive;
-  strncpy(self->stream_info.addr, (peer_ip[0] != '\0') ? peer_ip : addr, MSOCKET_ADDRSTRLEN - 1);
-  self->stream_info.addr[MSOCKET_ADDRSTRLEN - 1] = '\0';
-  self->stream_info.port = port;
-  self->os->tcp_sockfd = sockfd;
-  self->socket_mode |= MSOCKET_MODE_STREAM;
-  self->state = MSOCKET_STATE_ESTABLISHED;
-  self->os->new_connection = true;
-  self->tls = tls;
-  msocket_os_mutex_unlock(self->os);
-
-  apply_tcp_socket_options(sockfd, tcp_nodelay, &tcp_keepalive);
-
-  msocket_error_t io_rc = msocket_start_io_thread(self);
-  if (io_rc != MSOCKET_NO_ERROR)
-  {
-    msocket_os_mutex_lock(self->os);
-    OS_SOCKET_CLOSE(sockfd);
-    self->os->tcp_sockfd = OS_SOCKET_INVALID;
-    self->state = MSOCKET_STATE_CLOSED;
-    self->tls = NULL;
-    msocket_os_mutex_unlock(self->os);
-    msocket_tls_delete(tls);
-    return io_rc;
+    return finish_rc;
   }
   return MSOCKET_NO_ERROR;
 #else
