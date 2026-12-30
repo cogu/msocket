@@ -577,6 +577,92 @@ static void test_msocket_error_str(CuTest *tc)
   CuAssertStrEquals(tc, "Unknown error", msocket_error_str((msocket_error_t)99));
 }
 
+static void test_parse_endpoint_vsock(CuTest *tc)
+{
+  adt_str_t *address = NULL;
+  uint16_t port = 999u;
+
+  CuAssertIntEquals(tc, MSOCKET_ENDPOINT_VSOCK, msocket_parse_endpoint("vsock://2:5000", &address, &port));
+  CuAssertPtrNotNull(tc, address);
+  CuAssertStrEquals(tc, "2", adt_str_cstr(address));
+  CuAssertIntEquals(tc, 5000, (int)port);
+  adt_str_delete(address);
+  address = NULL;
+
+  CuAssertIntEquals(tc, MSOCKET_ENDPOINT_VSOCK, msocket_parse_endpoint("vsock://host:5000", &address, &port));
+  CuAssertPtrNotNull(tc, address);
+  CuAssertStrEquals(tc, "host", adt_str_cstr(address));
+  CuAssertIntEquals(tc, 5000, (int)port);
+  adt_str_delete(address);
+  address = NULL;
+
+  CuAssertIntEquals(tc, MSOCKET_ENDPOINT_VSOCK, msocket_parse_endpoint("vsock://local", &address, &port));
+  CuAssertPtrNotNull(tc, address);
+  CuAssertStrEquals(tc, "local", adt_str_cstr(address));
+  CuAssertIntEquals(tc, 0, (int)port);
+  adt_str_delete(address);
+  address = NULL;
+
+  CuAssertIntEquals(tc, MSOCKET_ENDPOINT_VSOCK, msocket_parse_endpoint("vsock://any:65535", &address, &port));
+  CuAssertPtrNotNull(tc, address);
+  CuAssertStrEquals(tc, "any", adt_str_cstr(address));
+  CuAssertIntEquals(tc, 65535, (int)port);
+  adt_str_delete(address);
+  address = NULL;
+
+  CuAssertIntEquals(tc, MSOCKET_ENDPOINT_VSOCK, msocket_parse_endpoint("vsock://hypervisor:1234", &address, &port));
+  CuAssertPtrNotNull(tc, address);
+  CuAssertStrEquals(tc, "hypervisor", adt_str_cstr(address));
+  CuAssertIntEquals(tc, 1234, (int)port);
+  adt_str_delete(address);
+  address = NULL;
+
+  /* Invalid VSOCK URIs (including >16-bit port for 16-bit msocket_parse_endpoint) */
+  CuAssertIntEquals(tc, MSOCKET_ENDPOINT_ERROR, msocket_parse_endpoint("vsock://", &address, &port));
+  CuAssertPtrEquals(tc, NULL, address);
+  CuAssertIntEquals(tc, MSOCKET_ENDPOINT_ERROR, msocket_parse_endpoint("vsock://:5000", &address, &port));
+  CuAssertIntEquals(tc, MSOCKET_ENDPOINT_ERROR, msocket_parse_endpoint("vsock://2:0", &address, &port));
+  CuAssertIntEquals(tc, MSOCKET_ENDPOINT_ERROR, msocket_parse_endpoint("vsock://2:70000", &address, &port));
+  CuAssertIntEquals(tc, MSOCKET_ENDPOINT_ERROR, msocket_parse_endpoint("vsock://unknown:5000", &address, &port));
+  CuAssertIntEquals(tc, MSOCKET_ENDPOINT_ERROR, msocket_parse_endpoint("vsock://2:abc", &address, &port));
+}
+
+static void test_parse_vsock_endpoint(CuTest *tc)
+{
+  uint32_t cid = 0u;
+  uint32_t port = 0u;
+
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_parse_vsock_endpoint("vsock://2:70000", &cid, &port));
+  CuAssertIntEquals(tc, 2, (int)cid);
+  CuAssertTrue(tc, port == 70000u);
+
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_parse_vsock_endpoint("host:5000", &cid, &port));
+  CuAssertTrue(tc, cid == MSOCKET_VMADDR_CID_HOST);
+  CuAssertTrue(tc, port == 5000u);
+
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_parse_vsock_endpoint("local:4294967295", &cid, &port));
+  CuAssertTrue(tc, cid == MSOCKET_VMADDR_CID_LOCAL);
+  CuAssertTrue(tc, port == UINT32_MAX);
+
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_parse_vsock_endpoint("any", &cid, &port));
+  CuAssertTrue(tc, cid == MSOCKET_VMADDR_CID_ANY);
+  CuAssertTrue(tc, port == 0u);
+
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_parse_vsock_endpoint("vsock://hypervisor:42", &cid, &port));
+  CuAssertTrue(tc, cid == MSOCKET_VMADDR_CID_HYPERVISOR);
+  CuAssertTrue(tc, port == 42u);
+
+  CuAssertIntEquals(tc, MSOCKET_INVALID_ARGUMENT_ERROR, msocket_parse_vsock_endpoint(NULL, &cid, &port));
+  CuAssertIntEquals(tc, MSOCKET_INVALID_ARGUMENT_ERROR, msocket_parse_vsock_endpoint("2:5000", NULL, &port));
+  CuAssertIntEquals(tc, MSOCKET_INVALID_ARGUMENT_ERROR, msocket_parse_vsock_endpoint("", &cid, &port));
+  CuAssertIntEquals(tc, MSOCKET_INVALID_ARGUMENT_ERROR, msocket_parse_vsock_endpoint("vsock://", &cid, &port));
+  CuAssertIntEquals(tc, MSOCKET_INVALID_ARGUMENT_ERROR, msocket_parse_vsock_endpoint(":5000", &cid, &port));
+  CuAssertIntEquals(tc, MSOCKET_INVALID_ARGUMENT_ERROR, msocket_parse_vsock_endpoint("2:0", &cid, &port));
+  CuAssertIntEquals(tc, MSOCKET_INVALID_ARGUMENT_ERROR, msocket_parse_vsock_endpoint("2:4294967296", &cid, &port));
+  CuAssertIntEquals(tc, MSOCKET_INVALID_ARGUMENT_ERROR, msocket_parse_vsock_endpoint("4294967296:5000", &cid, &port));
+  CuAssertIntEquals(tc, MSOCKET_INVALID_ARGUMENT_ERROR, msocket_parse_vsock_endpoint("bad:5000", &cid, &port));
+}
+
 CuSuite *testsuite_msocket_common(void)
 {
   CuSuite *suite = CuSuiteNew();
@@ -594,6 +680,8 @@ CuSuite *testsuite_msocket_common(void)
   SUITE_ADD_TEST(suite, test_parse_endpoint_ipv6_bare);
   SUITE_ADD_TEST(suite, test_parse_endpoint_ipv6_invalid);
   SUITE_ADD_TEST(suite, test_parse_endpoint_name);
+  SUITE_ADD_TEST(suite, test_parse_endpoint_vsock);
+  SUITE_ADD_TEST(suite, test_parse_vsock_endpoint);
   SUITE_ADD_TEST(suite, test_parse_endpoint_null_handling);
   return suite;
 }

@@ -1669,6 +1669,89 @@ static void test_tcp_connect_timeout_option(CuTest *tc)
   msocket_delete(cli2);
 }
 
+static void delayed_close_task(void *arg)
+{
+  msocket_t *sock = (msocket_t *)arg;
+  msocket_sleep_ms(80u);
+  msocket_close(sock);
+}
+
+static void test_tcp_connect_hostname_localhost(CuTest *tc)
+{
+  uint16_t const port = 19945u;
+  msocket_t *srv = msocket_new(MSOCKET_ADDR_INET);
+  msocket_t *cli = msocket_new(MSOCKET_ADDR_INET);
+  CuAssertPtrNotNull(tc, srv);
+  CuAssertPtrNotNull(tc, cli);
+
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_listen(srv, MSOCKET_MODE_STREAM, port, "127.0.0.1"));
+
+  batch2_ctx_t ctx;
+  memset(&ctx, 0, sizeof(ctx));
+  MUTEX_INIT(ctx.lock);
+  ctx.sem_connected = msocket_sem_new(0u);
+  ctx.sem_disconnected = msocket_sem_new(0u);
+
+  msocket_handler_t cli_handler;
+  memset(&cli_handler, 0, sizeof(cli_handler));
+  cli_handler.stream_connected = batch2_on_connected;
+  cli_handler.stream_disconnected = batch2_on_disconnected;
+  msocket_set_handler(cli, &cli_handler, &ctx);
+
+  /* Empty address must return MSOCKET_INVALID_ARGUMENT_ERROR */
+  CuAssertIntEquals(tc, MSOCKET_INVALID_ARGUMENT_ERROR, msocket_connect(cli, "", port));
+
+  /* Hostname "localhost" resolves via getaddrinfo() and connects to 127.0.0.1 */
+  CuAssertIntEquals(tc, MSOCKET_NO_ERROR, msocket_connect(cli, "localhost", port));
+  msocket_t *peer = msocket_accept(srv, NULL);
+  CuAssertPtrNotNull(tc, peer);
+  CuAssertTrue(tc, wait_sem(ctx.sem_connected, 50));
+  CuAssertStrEquals(tc, "127.0.0.1", cli->stream_info.addr);
+
+  msocket_close(peer);
+  msocket_delete(peer);
+  msocket_close(cli);
+  msocket_delete(cli);
+  msocket_close(srv);
+  msocket_delete(srv);
+  msocket_sem_delete(ctx.sem_connected);
+  msocket_sem_delete(ctx.sem_disconnected);
+  MUTEX_DESTROY(ctx.lock);
+}
+
+static void test_tcp_connect_cancel_by_close(CuTest *tc)
+{
+  msocket_handler_t cli_handler;
+  memset(&cli_handler, 0, sizeof(cli_handler));
+
+  /* Case 1: Closing a socket before connect() causes connect() to fail immediately */
+  msocket_t *cli1 = msocket_new(MSOCKET_ADDR_INET);
+  CuAssertPtrNotNull(tc, cli1);
+  msocket_set_handler(cli1, &cli_handler, NULL);
+  msocket_close(cli1);
+  CuAssertIntEquals(tc, MSOCKET_SOCKET_ERROR, msocket_connect(cli1, "127.0.0.1", 19946u));
+  msocket_delete(cli1);
+
+  /* Case 2: Closing from another thread cancels an in-progress connect() promptly */
+  msocket_t *cli2 = msocket_new(MSOCKET_ADDR_INET);
+  CuAssertPtrNotNull(tc, cli2);
+  msocket_set_connect_timeout_ms(cli2, 5000u);
+  msocket_set_handler(cli2, &cli_handler, NULL);
+
+  msocket_thread_t *closer = msocket_thread_create(delayed_close_task, cli2);
+  CuAssertPtrNotNull(tc, closer);
+
+  uint64_t const t0 = msocket_monotonic_time_ms();
+  /* TEST-NET-1 (192.0.2.1) typically blackholes SYN; either cancelled within ~150ms or instant ENETUNREACH */
+  CuAssertIntEquals(tc, MSOCKET_SOCKET_ERROR, msocket_connect(cli2, "192.0.2.1", 81u));
+  uint64_t const elapsed = msocket_monotonic_time_ms() - t0;
+  CuAssertTrue(tc, elapsed < 2000u);
+
+  msocket_thread_join(closer);
+  msocket_thread_delete(closer);
+  msocket_delete(cli2);
+}
+
 CuSuite *testsuite_msocket_loopback(void)
 {
   CuSuite *suite = CuSuiteNew();
@@ -1689,6 +1772,8 @@ CuSuite *testsuite_msocket_loopback(void)
   SUITE_ADD_TEST(suite, test_send_to_validates_address_and_payload);
   SUITE_ADD_TEST(suite, test_rx_buffer_cap_and_consumed_bounds_check);
   SUITE_ADD_TEST(suite, test_tcp_connect_timeout_option);
+  SUITE_ADD_TEST(suite, test_tcp_connect_hostname_localhost);
+  SUITE_ADD_TEST(suite, test_tcp_connect_cancel_by_close);
 #if defined(MSOCKET_ENABLE_TLS)
   SUITE_ADD_TEST(suite, test_tls_handshake_failure_triggers_disconnect_once);
   SUITE_ADD_TEST(suite, test_tls_config_fails_closed_on_bad_or_missing_certs);

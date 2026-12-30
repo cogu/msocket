@@ -36,6 +36,7 @@ extern "C"
 #define MSOCKET_ENDPOINT_FILE 3
 #define MSOCKET_ENDPOINT_NAME 4
 #define MSOCKET_ENDPOINT_ERROR 5
+#define MSOCKET_ENDPOINT_VSOCK 6
 
 typedef int8_t msocket_endpoint_type_t;
 
@@ -334,11 +335,15 @@ msocket_error_t msocket_start_io(msocket_t *self);
 /**
  * Initiates an outgoing TCP connection to a remote host.
  *
+ * Accepts an IPv4/IPv6 literal or a hostname (resolved via getaddrinfo() for the
+ * socket's configured address family). Calling msocket_close() from another thread
+ * cancels an in-progress connect attempt.
+ *
  * Requires a handler table to be registered beforehand via msocket_set_handler().
  * Upon connection, the background I/O event loop is launched automatically.
  *
  * @param self Pointer to msocket_t instance.
- * @param addr Target IP address string (IPv4 or IPv6).
+ * @param addr Target IP address (IPv4 or IPv6) or hostname string.
  * @param port Target TCP port.
  * @return MSOCKET_NO_ERROR on success, or error code on failure.
  */
@@ -508,20 +513,41 @@ msocket_state_t msocket_state(msocket_t *self);
 
 /**
  * Parses an endpoint string and determines whether it is an IPv4 address,
- * IPv6 address, UNIX domain socket path, or hostname.
+ * IPv6 address, UNIX domain socket path, VSOCK URI, or hostname.
  *
- * If the string ends with a port number (e.g. ":5000" or "[::1]:5000"),
- * it parses the port. For file paths and bare IPv6 addresses without ports,
- * port is set to 0.
+ * Supported formats:
+ * - IPv4 with optional port: "127.0.0.1", "127.0.0.1:5000"
+ * - IPv6 (bare or bracketed with optional port): "::1", "[::1]:5000"
+ * - Hostname with optional port: "localhost", "apx.local:5000"
+ * - VSOCK URI with optional 16-bit port: "vsock://2:5000", "vsock://host:5000", "vsock://local"
+ *   (CID aliases: "any", "host", "local", "hypervisor", or numeric uint32 CID;
+ *    use msocket_parse_vsock_endpoint() for full 32-bit VSOCK ports > 65535)
+ * - UNIX socket / file path: "/tmp/apx.socket", "./test.socket"
  *
+ * For endpoints without a port, port is set to 0.
  * The caller is responsible for freeing the returned address string via adt_str_delete().
  *
  * @param text The input string to parse.
- * @param address Pointer to adt_str_t* where the parsed address string is stored.
+ * @param address Pointer to adt_str_t* where the parsed address/CID string is stored.
  * @param port Optional pointer to uint16_t where the port number is stored (can be NULL).
  * @return Endpoint type (MSOCKET_ENDPOINT_*). Returns MSOCKET_ENDPOINT_ERROR on parse failure.
  */
 msocket_endpoint_type_t msocket_parse_endpoint(const char *text, adt_str_t **address, uint16_t *port);
+
+/**
+ * Parses a VSOCK endpoint string into a 32-bit CID and 32-bit port.
+ *
+ * Accepts an optional "vsock://" prefix followed by "<cid>" or "<cid>:<port>",
+ * where "<cid>" is a decimal uint32 or one of the symbolic aliases "any",
+ * "host", "local", or "hypervisor". When ":<port>" is omitted, *port is set to 0.
+ * An explicit ":0" port or invalid syntax returns MSOCKET_INVALID_ARGUMENT_ERROR.
+ *
+ * @param text The VSOCK endpoint string to parse.
+ * @param cid Output pointer receiving the parsed 32-bit CID.
+ * @param port Optional output pointer receiving the parsed 32-bit port (0 if omitted).
+ * @return MSOCKET_NO_ERROR on success, or MSOCKET_INVALID_ARGUMENT_ERROR on failure.
+ */
+msocket_error_t msocket_parse_vsock_endpoint(const char *text, uint32_t *cid, uint32_t *port);
 
 /* Backwards compatibility */
 #define msocket_sethandler(s, t, a) msocket_set_handler(s, t, a)

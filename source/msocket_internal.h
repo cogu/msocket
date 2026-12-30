@@ -81,6 +81,7 @@ typedef ULONG os_nfds_t;
 
 #else
 # include <arpa/inet.h>
+# include <netdb.h>
 # include <netinet/in.h>
 # include <netinet/tcp.h>
 # include <poll.h>
@@ -175,6 +176,7 @@ struct msocket_os_tag
   MUTEX_T mutex;
   bool thread_running;
   bool new_connection;
+  bool connect_cancelled;
 };
 typedef struct msocket_os_tag msocket_os_t;
 

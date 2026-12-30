@@ -83,3 +83,4 @@ Peer Credentials and State
 .. doxygenfunction:: msocket_state
 .. doxygenfunction:: msocket_is_io_thread
 .. doxygenfunction:: msocket_parse_endpoint
+.. doxygenfunction:: msocket_parse_vsock_endpoint

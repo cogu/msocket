@@ -55,8 +55,11 @@ static os_socket_t do_accept(os_socket_t fd, struct sockaddr *addr, OS_SOCK_LEN_
 static bool accept_error_is_immediate_retry(int err);
 static bool is_tcp_address_family(uint8_t address_family);
 static void apply_tcp_socket_options(os_socket_t sockfd, bool tcp_nodelay, const msocket_tcp_keepalive_t *keepalive);
+static bool is_connect_cancelled(msocket_t *self);
 static int connect_with_timeout(
-  os_socket_t sockfd, const struct sockaddr *addr, OS_SOCK_LEN_T addrlen, uint32_t timeout_ms);
+  msocket_t *self, os_socket_t sockfd, const struct sockaddr *addr, OS_SOCK_LEN_T addrlen, uint32_t timeout_ms);
+static msocket_error_t connect_tcp_endpoint(msocket_t *self, const char *addr, uint16_t port,
+  uint32_t connect_timeout_ms, os_socket_t *out_sockfd, char *peer_ip, size_t peer_ip_size);
 static bool prepare_rx_read_window(msocket_t *self, uint8_t **buf_out, uint32_t *read_len_out);
 static void msocket_timeout_reset(msocket_t *self);
 static void msocket_common_on_timeout_elapsed(msocket_t *self, uint32_t elapsed_ms);
@@ -81,6 +84,7 @@ msocket_os_t *msocket_os_new(void)
     os->io_thread = NULL;
     os->thread_running = false;
     os->new_connection = false;
+    os->connect_cancelled = false;
     MUTEX_INIT(os->mutex);
   }
   return os;
@@ -874,7 +878,7 @@ msocket_error_t msocket_start_io(msocket_t *self)
 
 msocket_error_t msocket_connect(msocket_t *self, const char *addr, uint16_t port)
 {
-  if (self == NULL || addr == NULL || (self->socket_mode & MSOCKET_MODE_STREAM) != 0)
+  if (self == NULL || addr == NULL || *addr == '\0' || (self->socket_mode & MSOCKET_MODE_STREAM) != 0)
   {
     return MSOCKET_INVALID_ARGUMENT_ERROR;
   }
@@ -887,75 +891,63 @@ msocket_error_t msocket_connect(msocket_t *self, const char *addr, uint16_t port
     return MSOCKET_INVALID_ARGUMENT_ERROR;
   }
 
-  os_socket_t sockfd;
-  int rc;
-  uint32_t const connect_timeout_ms = msocket_get_connect_timeout_ms(self);
-
-  if (self->address_family == MSOCKET_ADDR_INET6)
+  msocket_os_mutex_lock(self->os);
+  if (self->os->connect_cancelled || self->state == MSOCKET_STATE_CLOSING || self->state == MSOCKET_STATE_CLOSED)
   {
-    struct sockaddr_in6 saddr6;
-    memset(&saddr6, 0, sizeof(saddr6));
-    rc = inet_pton(AF_INET6, addr, &(saddr6.sin6_addr));
-    if (rc <= 0)
-    {
-      return MSOCKET_INVALID_ARGUMENT_ERROR;
-    }
-    saddr6.sin6_family = AF_INET6;
-    saddr6.sin6_port = htons(port);
-    sockfd = socket(PF_INET6, SOCK_STREAM, IPPROTO_TCP);
-    if (OS_SOCKET_IS_INVALID(sockfd))
-    {
-      return MSOCKET_SOCKET_ERROR;
-    }
-    rc = connect_with_timeout(sockfd, (struct sockaddr *)&saddr6, (OS_SOCK_LEN_T)sizeof(saddr6), connect_timeout_ms);
-  }
-  else
-  {
-    struct sockaddr_in saddr;
-    memset(&saddr, 0, sizeof(saddr));
-    rc = inet_pton(AF_INET, addr, &(saddr.sin_addr));
-    if (rc <= 0)
-    {
-      return MSOCKET_INVALID_ARGUMENT_ERROR;
-    }
-    saddr.sin_family = AF_INET;
-    saddr.sin_port = htons(port);
-    sockfd = socket(PF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (OS_SOCKET_IS_INVALID(sockfd))
-    {
-      return MSOCKET_SOCKET_ERROR;
-    }
-    rc = connect_with_timeout(sockfd, (struct sockaddr *)&saddr, (OS_SOCK_LEN_T)sizeof(saddr), connect_timeout_ms);
-  }
-
-  if (rc < 0)
-  {
-    OS_SOCKET_CLOSE(sockfd);
+    msocket_os_mutex_unlock(self->os);
     return MSOCKET_SOCKET_ERROR;
+  }
+  self->state = MSOCKET_STATE_PENDING;
+  uint32_t const connect_timeout_ms = self->connect_timeout_ms;
+  msocket_os_mutex_unlock(self->os);
+
+  os_socket_t sockfd = OS_SOCKET_INVALID;
+  char peer_ip[MSOCKET_ADDRSTRLEN];
+  peer_ip[0] = '\0';
+  msocket_error_t conn_rc =
+    connect_tcp_endpoint(self, addr, port, connect_timeout_ms, &sockfd, peer_ip, sizeof(peer_ip));
+  if (conn_rc != MSOCKET_NO_ERROR)
+  {
+    msocket_os_mutex_lock(self->os);
+    if (self->state == MSOCKET_STATE_PENDING)
+    {
+      self->state = MSOCKET_STATE_CLOSED;
+    }
+    msocket_os_mutex_unlock(self->os);
+    return conn_rc;
   }
 
   msocket_os_set_cloexec(sockfd);
   bool tcp_nodelay = true;
   msocket_tcp_keepalive_t tcp_keepalive;
   msocket_os_mutex_lock(self->os);
+  if (self->os->connect_cancelled || self->state == MSOCKET_STATE_CLOSING || self->state == MSOCKET_STATE_CLOSED)
+  {
+    msocket_os_mutex_unlock(self->os);
+    OS_SOCKET_CLOSE(sockfd);
+    return MSOCKET_SOCKET_ERROR;
+  }
   tcp_nodelay = self->tcp_nodelay;
   tcp_keepalive = self->tcp_keepalive;
-  msocket_os_mutex_unlock(self->os);
-  apply_tcp_socket_options(sockfd, tcp_nodelay, &tcp_keepalive);
-  strncpy(self->stream_info.addr, addr, MSOCKET_ADDRSTRLEN - 1);
+  strncpy(self->stream_info.addr, (peer_ip[0] != '\0') ? peer_ip : addr, MSOCKET_ADDRSTRLEN - 1);
   self->stream_info.addr[MSOCKET_ADDRSTRLEN - 1] = '\0';
   self->stream_info.port = port;
   self->os->tcp_sockfd = sockfd;
   self->socket_mode |= MSOCKET_MODE_STREAM;
   self->state = MSOCKET_STATE_ESTABLISHED;
   self->os->new_connection = true;
+  msocket_os_mutex_unlock(self->os);
+
+  apply_tcp_socket_options(sockfd, tcp_nodelay, &tcp_keepalive);
 
   msocket_error_t io_rc = msocket_start_io_thread(self);
   if (io_rc != MSOCKET_NO_ERROR)
   {
+    msocket_os_mutex_lock(self->os);
     OS_SOCKET_CLOSE(sockfd);
     self->os->tcp_sockfd = OS_SOCKET_INVALID;
     self->state = MSOCKET_STATE_CLOSED;
+    msocket_os_mutex_unlock(self->os);
     return io_rc;
   }
   return MSOCKET_NO_ERROR;
@@ -1144,6 +1136,7 @@ void msocket_close(msocket_t *self)
 
   msocket_os_mutex_lock(self->os);
   bool const is_io_thread = self->os->thread_running && msocket_thread_is_current(self->os->io_thread);
+  self->os->connect_cancelled = true;
   self->state = MSOCKET_STATE_CLOSING;
   os_socket_t const tcp_fd = self->os->tcp_sockfd;
 #if defined(MSOCKET_ENABLE_TLS)
@@ -1541,13 +1534,32 @@ static void apply_tcp_socket_options(os_socket_t sockfd, bool tcp_nodelay, const
   }
 }
 
-static int connect_with_timeout(
-  os_socket_t sockfd, const struct sockaddr *addr, OS_SOCK_LEN_T addrlen, uint32_t timeout_ms)
+static bool is_connect_cancelled(msocket_t *self)
 {
-  if (timeout_ms == 0u)
+  if (self == NULL || self->os == NULL)
   {
-    return connect(sockfd, addr, addrlen);
+    return false;
   }
+  msocket_os_mutex_lock(self->os);
+  bool const cancelled =
+    self->os->connect_cancelled || (self->state == MSOCKET_STATE_CLOSING) || (self->state == MSOCKET_STATE_CLOSED);
+  msocket_os_mutex_unlock(self->os);
+  return cancelled;
+}
+
+static int connect_with_timeout(
+  msocket_t *self, os_socket_t sockfd, const struct sockaddr *addr, OS_SOCK_LEN_T addrlen, uint32_t timeout_ms)
+{
+  if (is_connect_cancelled(self))
+  {
+#ifdef _WIN32
+    OS_SOCKET_SET_LAST_ERROR(WSAEINTR);
+#else
+    OS_SOCKET_SET_LAST_ERROR(ECANCELED);
+#endif
+    return -1;
+  }
+
   if (!msocket_os_set_nonblocking(sockfd, true))
   {
     return -1;
@@ -1572,23 +1584,41 @@ static int connect_with_timeout(
     return -1;
   }
 
-  uint64_t const deadline_ms = msocket_monotonic_time_ms() + (uint64_t)timeout_ms;
+  uint64_t const deadline_ms = (timeout_ms > 0u) ? (msocket_monotonic_time_ms() + (uint64_t)timeout_ms) : 0u;
   while (1)
   {
-    uint64_t const now_ms = msocket_monotonic_time_ms();
-    if (now_ms >= deadline_ms)
+    if (is_connect_cancelled(self))
     {
       (void)msocket_os_set_nonblocking(sockfd, false);
 #ifdef _WIN32
-      OS_SOCKET_SET_LAST_ERROR(WSAETIMEDOUT);
+      OS_SOCKET_SET_LAST_ERROR(WSAEINTR);
 #else
-      OS_SOCKET_SET_LAST_ERROR(ETIMEDOUT);
+      OS_SOCKET_SET_LAST_ERROR(ECANCELED);
 #endif
       return -1;
     }
 
-    uint64_t const rem_ms = deadline_ms - now_ms;
-    int const wait_ms = (rem_ms > (uint64_t)INT_MAX) ? INT_MAX : (int)rem_ms;
+    int wait_ms = 50;
+    if (timeout_ms > 0u)
+    {
+      uint64_t const now_ms = msocket_monotonic_time_ms();
+      if (now_ms >= deadline_ms)
+      {
+        (void)msocket_os_set_nonblocking(sockfd, false);
+#ifdef _WIN32
+        OS_SOCKET_SET_LAST_ERROR(WSAETIMEDOUT);
+#else
+        OS_SOCKET_SET_LAST_ERROR(ETIMEDOUT);
+#endif
+        return -1;
+      }
+      uint64_t const rem_ms = deadline_ms - now_ms;
+      if (rem_ms < (uint64_t)wait_ms)
+      {
+        wait_ms = (int)rem_ms;
+      }
+    }
+
     os_pollfd_t pfd;
     pfd.fd = sockfd;
     pfd.events = POLLOUT;
@@ -1607,13 +1637,7 @@ static int connect_with_timeout(
     }
     if (prc == 0)
     {
-      (void)msocket_os_set_nonblocking(sockfd, false);
-#ifdef _WIN32
-      OS_SOCKET_SET_LAST_ERROR(WSAETIMEDOUT);
-#else
-      OS_SOCKET_SET_LAST_ERROR(ETIMEDOUT);
-#endif
-      return -1;
+      continue;
     }
 
     int so_err = 0;
@@ -1634,6 +1658,147 @@ static int connect_with_timeout(
 
     return msocket_os_set_nonblocking(sockfd, false) ? 0 : -1;
   }
+}
+
+static msocket_error_t connect_tcp_endpoint(msocket_t *self, const char *addr, uint16_t port,
+  uint32_t connect_timeout_ms, os_socket_t *out_sockfd, char *peer_ip, size_t peer_ip_size)
+{
+  if (self == NULL || addr == NULL || *addr == '\0' || out_sockfd == NULL)
+  {
+    return MSOCKET_INVALID_ARGUMENT_ERROR;
+  }
+  *out_sockfd = OS_SOCKET_INVALID;
+
+  /* Fast-path for numeric IPv4/IPv6 literals matching socket address_family. */
+  if (self->address_family == MSOCKET_ADDR_INET6)
+  {
+    struct sockaddr_in6 saddr6;
+    memset(&saddr6, 0, sizeof(saddr6));
+    if (inet_pton(AF_INET6, addr, &(saddr6.sin6_addr)) == 1)
+    {
+      saddr6.sin6_family = AF_INET6;
+      saddr6.sin6_port = htons(port);
+      os_socket_t sockfd = socket(PF_INET6, SOCK_STREAM, IPPROTO_TCP);
+      if (OS_SOCKET_IS_INVALID(sockfd))
+      {
+        return MSOCKET_SOCKET_ERROR;
+      }
+      if (connect_with_timeout(
+            self, sockfd, (struct sockaddr *)&saddr6, (OS_SOCK_LEN_T)sizeof(saddr6), connect_timeout_ms) < 0)
+      {
+        OS_SOCKET_CLOSE(sockfd);
+        return MSOCKET_SOCKET_ERROR;
+      }
+      if (peer_ip != NULL && peer_ip_size > 0u)
+      {
+        strncpy(peer_ip, addr, peer_ip_size - 1u);
+        peer_ip[peer_ip_size - 1u] = '\0';
+      }
+      *out_sockfd = sockfd;
+      return MSOCKET_NO_ERROR;
+    }
+  }
+  else
+  {
+    struct sockaddr_in saddr;
+    memset(&saddr, 0, sizeof(saddr));
+    if (inet_pton(AF_INET, addr, &(saddr.sin_addr)) == 1)
+    {
+      saddr.sin_family = AF_INET;
+      saddr.sin_port = htons(port);
+      os_socket_t sockfd = socket(PF_INET, SOCK_STREAM, IPPROTO_TCP);
+      if (OS_SOCKET_IS_INVALID(sockfd))
+      {
+        return MSOCKET_SOCKET_ERROR;
+      }
+      if (connect_with_timeout(
+            self, sockfd, (struct sockaddr *)&saddr, (OS_SOCK_LEN_T)sizeof(saddr), connect_timeout_ms) < 0)
+      {
+        OS_SOCKET_CLOSE(sockfd);
+        return MSOCKET_SOCKET_ERROR;
+      }
+      if (peer_ip != NULL && peer_ip_size > 0u)
+      {
+        strncpy(peer_ip, addr, peer_ip_size - 1u);
+        peer_ip[peer_ip_size - 1u] = '\0';
+      }
+      *out_sockfd = sockfd;
+      return MSOCKET_NO_ERROR;
+    }
+  }
+
+  /* Hostname resolution via getaddrinfo() constrained to socket address_family. */
+  struct addrinfo hints;
+  memset(&hints, 0, sizeof(hints));
+  hints.ai_family = (self->address_family == MSOCKET_ADDR_INET6) ? AF_INET6 : AF_INET;
+  hints.ai_socktype = SOCK_STREAM;
+  hints.ai_protocol = IPPROTO_TCP;
+
+  char port_str[16];
+  snprintf(port_str, sizeof(port_str), "%u", (unsigned int)port);
+
+  struct addrinfo *res = NULL;
+  if (getaddrinfo(addr, port_str, &hints, &res) != 0 || res == NULL)
+  {
+    return MSOCKET_SOCKET_ERROR;
+  }
+
+  uint64_t const deadline_ms =
+    (connect_timeout_ms > 0u) ? (msocket_monotonic_time_ms() + (uint64_t)connect_timeout_ms) : 0u;
+  os_socket_t connected_fd = OS_SOCKET_INVALID;
+
+  for (struct addrinfo *ai = res; ai != NULL; ai = ai->ai_next)
+  {
+    if (is_connect_cancelled(self))
+    {
+      break;
+    }
+    uint32_t attempt_timeout_ms = 0u;
+    if (connect_timeout_ms > 0u)
+    {
+      uint64_t const now_ms = msocket_monotonic_time_ms();
+      if (now_ms >= deadline_ms)
+      {
+        break;
+      }
+      uint64_t const rem_ms = deadline_ms - now_ms;
+      attempt_timeout_ms = (rem_ms > (uint64_t)UINT32_MAX) ? UINT32_MAX : (uint32_t)rem_ms;
+    }
+
+    os_socket_t sockfd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+    if (OS_SOCKET_IS_INVALID(sockfd))
+    {
+      continue;
+    }
+    if (connect_with_timeout(self, sockfd, ai->ai_addr, (OS_SOCK_LEN_T)ai->ai_addrlen, attempt_timeout_ms) == 0)
+    {
+      connected_fd = sockfd;
+      if (peer_ip != NULL && peer_ip_size > 0u)
+      {
+        peer_ip[0] = '\0';
+        if (ai->ai_family == AF_INET)
+        {
+          struct sockaddr_in const *in4 = (struct sockaddr_in const *)ai->ai_addr;
+          (void)inet_ntop(AF_INET, &in4->sin_addr, peer_ip, (OS_SOCK_LEN_T)peer_ip_size);
+        }
+        else if (ai->ai_family == AF_INET6)
+        {
+          struct sockaddr_in6 const *in6 = (struct sockaddr_in6 const *)ai->ai_addr;
+          (void)inet_ntop(AF_INET6, &in6->sin6_addr, peer_ip, (OS_SOCK_LEN_T)peer_ip_size);
+        }
+      }
+      break;
+    }
+    OS_SOCKET_CLOSE(sockfd);
+  }
+
+  freeaddrinfo(res);
+  if (OS_SOCKET_IS_INVALID(connected_fd))
+  {
+    return MSOCKET_SOCKET_ERROR;
+  }
+  *out_sockfd = connected_fd;
+  return MSOCKET_NO_ERROR;
 }
 
 static bool prepare_rx_read_window(msocket_t *self, uint8_t **buf_out, uint32_t *read_len_out)
@@ -2055,6 +2220,99 @@ static bool verify_name(const char *p_begin, const char *p_end)
   return true;
 }
 
+static bool parse_u32_decimal(const char *begin, const char *end, uint32_t *out_val)
+{
+  if (begin == NULL || end == NULL || begin >= end || out_val == NULL)
+  {
+    return false;
+  }
+  uint64_t acc = 0u;
+  for (const char *p = begin; p < end; ++p)
+  {
+    if (*p < '0' || *p > '9')
+    {
+      return false;
+    }
+    acc = (acc * 10u) + (uint64_t)(*p - '0');
+    if (acc > (uint64_t)UINT32_MAX)
+    {
+      return false;
+    }
+  }
+  *out_val = (uint32_t)acc;
+  return true;
+}
+
+msocket_error_t msocket_parse_vsock_endpoint(const char *text, uint32_t *cid, uint32_t *port)
+{
+  if (text == NULL || cid == NULL)
+  {
+    return MSOCKET_INVALID_ARGUMENT_ERROR;
+  }
+  if (port != NULL)
+  {
+    *port = 0u;
+  }
+
+  const char *body = text;
+  if (strncmp(body, "vsock://", 8u) == 0)
+  {
+    body += 8u;
+  }
+  if (*body == '\0')
+  {
+    return MSOCKET_INVALID_ARGUMENT_ERROR;
+  }
+
+  const char *colon = strchr(body, ':');
+  const char *cid_end = (colon != NULL) ? colon : (body + strlen(body));
+  size_t const cid_len = (size_t)(cid_end - body);
+  if (cid_len == 0u)
+  {
+    return MSOCKET_INVALID_ARGUMENT_ERROR;
+  }
+
+  uint32_t parsed_cid = 0u;
+  if (cid_len == 3u && strncmp(body, "any", 3u) == 0)
+  {
+    parsed_cid = MSOCKET_VMADDR_CID_ANY;
+  }
+  else if (cid_len == 4u && strncmp(body, "host", 4u) == 0)
+  {
+    parsed_cid = MSOCKET_VMADDR_CID_HOST;
+  }
+  else if (cid_len == 5u && strncmp(body, "local", 5u) == 0)
+  {
+    parsed_cid = MSOCKET_VMADDR_CID_LOCAL;
+  }
+  else if (cid_len == 10u && strncmp(body, "hypervisor", 10u) == 0)
+  {
+    parsed_cid = MSOCKET_VMADDR_CID_HYPERVISOR;
+  }
+  else if (!parse_u32_decimal(body, cid_end, &parsed_cid))
+  {
+    return MSOCKET_INVALID_ARGUMENT_ERROR;
+  }
+
+  uint32_t parsed_port = 0u;
+  if (colon != NULL)
+  {
+    const char *port_begin = colon + 1;
+    const char *port_end = port_begin + strlen(port_begin);
+    if (!parse_u32_decimal(port_begin, port_end, &parsed_port) || parsed_port == 0u)
+    {
+      return MSOCKET_INVALID_ARGUMENT_ERROR;
+    }
+  }
+
+  *cid = parsed_cid;
+  if (port != NULL)
+  {
+    *port = parsed_port;
+  }
+  return MSOCKET_NO_ERROR;
+}
+
 msocket_endpoint_type_t msocket_parse_endpoint(const char *text, adt_str_t **address, uint16_t *port)
 {
   if (text == NULL || address == NULL)
@@ -2081,8 +2339,28 @@ msocket_endpoint_type_t msocket_parse_endpoint(const char *text, adt_str_t **add
   adt_str_t *parsed_address = NULL;
   unsigned long parsed_port = 0;
 
+   /* 0. VSOCK URI: e.g. vsock://2:5000, vsock://host:5000, vsock://local */
+  if (strncmp(text, "vsock://", 8u) == 0)
+  {
+    uint32_t vsock_cid = 0u;
+    uint32_t vsock_port = 0u;
+    if (msocket_parse_vsock_endpoint(text, &vsock_cid, &vsock_port) != MSOCKET_NO_ERROR || vsock_port > 65535u)
+    {
+      return MSOCKET_ENDPOINT_ERROR;
+    }
+    const char *cid_begin = text + 8u;
+    const char *colon = strchr(cid_begin, ':');
+    const char *cid_end = (colon != NULL) ? colon : (cid_begin + strlen(cid_begin));
+    parsed_address = adt_str_new_bstr((const uint8_t *)cid_begin, (const uint8_t *)cid_end);
+    if (parsed_address == NULL)
+    {
+      return MSOCKET_ENDPOINT_ERROR;
+    }
+    parsed_port = (unsigned long)vsock_port;
+    retval = MSOCKET_ENDPOINT_VSOCK;
+  }
    /* 1. Bracketed IPv6: e.g. [::1]:5000 or [::1] */
-  if (*text == '[')
+  else if (*text == '[')
   {
     const char *closing_bracket = strchr(text, ']');
     if (closing_bracket == NULL)
@@ -2266,7 +2544,8 @@ msocket_error_t msocket_connect_tls(
   msocket_t *self, const char *addr, uint16_t port, const struct msocket_tls_config_tag *tls_config)
 {
 #if defined(MSOCKET_ENABLE_TLS)
-  if (self == NULL || addr == NULL || tls_config == NULL || (self->socket_mode & MSOCKET_MODE_STREAM) != 0)
+  if (self == NULL || addr == NULL || *addr == '\0' || tls_config == NULL ||
+    (self->socket_mode & MSOCKET_MODE_STREAM) != 0)
   {
     return MSOCKET_INVALID_ARGUMENT_ERROR;
   }
@@ -2275,99 +2554,94 @@ msocket_error_t msocket_connect_tls(
     return MSOCKET_INVALID_ARGUMENT_ERROR;
   }
 
+  msocket_os_mutex_lock(self->os);
+  if (self->os->connect_cancelled || self->state == MSOCKET_STATE_CLOSING || self->state == MSOCKET_STATE_CLOSED)
+  {
+    msocket_os_mutex_unlock(self->os);
+    return MSOCKET_SOCKET_ERROR;
+  }
+  self->state = MSOCKET_STATE_PENDING;
+  uint32_t const connect_timeout_ms = self->connect_timeout_ms;
+  msocket_os_mutex_unlock(self->os);
+
   msocket_tls_client_t *cli = msocket_tls_client_new(tls_config);
   if (cli == NULL)
   {
+    msocket_os_mutex_lock(self->os);
+    if (self->state == MSOCKET_STATE_PENDING)
+    {
+      self->state = MSOCKET_STATE_CLOSED;
+    }
+    msocket_os_mutex_unlock(self->os);
     return MSOCKET_TLS_ERROR;
   }
 
-  os_socket_t sockfd;
-  int rc;
-  uint32_t const connect_timeout_ms = msocket_get_connect_timeout_ms(self);
-
-  if (self->address_family == MSOCKET_ADDR_INET6)
+  os_socket_t sockfd = OS_SOCKET_INVALID;
+  char peer_ip[MSOCKET_ADDRSTRLEN];
+  peer_ip[0] = '\0';
+  msocket_error_t conn_rc =
+    connect_tcp_endpoint(self, addr, port, connect_timeout_ms, &sockfd, peer_ip, sizeof(peer_ip));
+  if (conn_rc != MSOCKET_NO_ERROR)
   {
-    struct sockaddr_in6 saddr6;
-    memset(&saddr6, 0, sizeof(saddr6));
-    rc = inet_pton(AF_INET6, addr, &(saddr6.sin6_addr));
-    if (rc <= 0)
-    {
-      msocket_tls_client_delete(cli);
-      return MSOCKET_INVALID_ARGUMENT_ERROR;
-    }
-    saddr6.sin6_family = AF_INET6;
-    saddr6.sin6_port = htons(port);
-    sockfd = socket(PF_INET6, SOCK_STREAM, IPPROTO_TCP);
-    if (OS_SOCKET_IS_INVALID(sockfd))
-    {
-      msocket_tls_client_delete(cli);
-      return MSOCKET_SOCKET_ERROR;
-    }
-    rc = connect_with_timeout(sockfd, (struct sockaddr *)&saddr6, (OS_SOCK_LEN_T)sizeof(saddr6), connect_timeout_ms);
-  }
-  else
-  {
-    struct sockaddr_in saddr;
-    memset(&saddr, 0, sizeof(saddr));
-    rc = inet_pton(AF_INET, addr, &(saddr.sin_addr));
-    if (rc <= 0)
-    {
-      msocket_tls_client_delete(cli);
-      return MSOCKET_INVALID_ARGUMENT_ERROR;
-    }
-    saddr.sin_family = AF_INET;
-    saddr.sin_port = htons(port);
-    sockfd = socket(PF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (OS_SOCKET_IS_INVALID(sockfd))
-    {
-      msocket_tls_client_delete(cli);
-      return MSOCKET_SOCKET_ERROR;
-    }
-    rc = connect_with_timeout(sockfd, (struct sockaddr *)&saddr, (OS_SOCK_LEN_T)sizeof(saddr), connect_timeout_ms);
-  }
-
-  if (rc < 0)
-  {
-    OS_SOCKET_CLOSE(sockfd);
     msocket_tls_client_delete(cli);
-    return MSOCKET_SOCKET_ERROR;
+    msocket_os_mutex_lock(self->os);
+    if (self->state == MSOCKET_STATE_PENDING)
+    {
+      self->state = MSOCKET_STATE_CLOSED;
+    }
+    msocket_os_mutex_unlock(self->os);
+    return conn_rc;
   }
 
   msocket_os_set_cloexec(sockfd);
+  msocket_tls_t *tls = msocket_tls_client_attach(cli, sockfd, addr);
+  if (tls == NULL)
+  {
+    OS_SOCKET_CLOSE(sockfd);
+    msocket_tls_client_delete(cli);
+    msocket_os_mutex_lock(self->os);
+    if (self->state == MSOCKET_STATE_PENDING)
+    {
+      self->state = MSOCKET_STATE_CLOSED;
+    }
+    msocket_os_mutex_unlock(self->os);
+    return MSOCKET_TLS_ERROR;
+  }
+
   bool tcp_nodelay = true;
   msocket_tcp_keepalive_t tcp_keepalive;
   msocket_os_mutex_lock(self->os);
+  if (self->os->connect_cancelled || self->state == MSOCKET_STATE_CLOSING || self->state == MSOCKET_STATE_CLOSED)
+  {
+    msocket_os_mutex_unlock(self->os);
+    msocket_tls_delete(tls);
+    OS_SOCKET_CLOSE(sockfd);
+    return MSOCKET_SOCKET_ERROR;
+  }
   tcp_nodelay = self->tcp_nodelay;
   tcp_keepalive = self->tcp_keepalive;
-  msocket_os_mutex_unlock(self->os);
-  apply_tcp_socket_options(sockfd, tcp_nodelay, &tcp_keepalive);
-  strncpy(self->stream_info.addr, addr, MSOCKET_ADDRSTRLEN - 1);
+  strncpy(self->stream_info.addr, (peer_ip[0] != '\0') ? peer_ip : addr, MSOCKET_ADDRSTRLEN - 1);
   self->stream_info.addr[MSOCKET_ADDRSTRLEN - 1] = '\0';
   self->stream_info.port = port;
   self->os->tcp_sockfd = sockfd;
   self->socket_mode |= MSOCKET_MODE_STREAM;
   self->state = MSOCKET_STATE_ESTABLISHED;
   self->os->new_connection = true;
+  self->tls = tls;
+  msocket_os_mutex_unlock(self->os);
 
-  msocket_tls_t *tls = msocket_tls_client_attach(cli, sockfd, addr);
-  if (tls == NULL)
-  {
-    OS_SOCKET_CLOSE(sockfd);
-    self->os->tcp_sockfd = OS_SOCKET_INVALID;
-    self->state = MSOCKET_STATE_CLOSED;
-    msocket_tls_client_delete(cli);
-    return MSOCKET_TLS_ERROR;
-  }
-  msocket_set_tls(self, tls);
+  apply_tcp_socket_options(sockfd, tcp_nodelay, &tcp_keepalive);
 
   msocket_error_t io_rc = msocket_start_io_thread(self);
   if (io_rc != MSOCKET_NO_ERROR)
   {
+    msocket_os_mutex_lock(self->os);
     OS_SOCKET_CLOSE(sockfd);
     self->os->tcp_sockfd = OS_SOCKET_INVALID;
     self->state = MSOCKET_STATE_CLOSED;
-    msocket_tls_delete(tls);
     self->tls = NULL;
+    msocket_os_mutex_unlock(self->os);
+    msocket_tls_delete(tls);
     return io_rc;
   }
   return MSOCKET_NO_ERROR;
